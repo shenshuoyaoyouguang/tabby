@@ -38,14 +38,16 @@ jobs:
       run: yarn run lint
 
   macOS-Build:
-    runs-on: macos-15
+    runs-on: ${{ matrix.os }}
     needs: Lint
     strategy:
       matrix:
         include:
           - arch: x86_64
+            os: macos-15-intel
             rust_triple: x86_64-apple-darwin
           - arch: arm64
+            os: macos-15
             rust_triple: aarch64-apple-darwin
       fail-fast: false
 
@@ -124,13 +126,13 @@ jobs:
         mkdir artifact-zip
         mv dist/*.zip artifact-zip/
 
-    - uses: actions/upload-artifact@master
+    - uses: actions/upload-artifact@v4
       name: Upload DMG
       with:
         name: macOS .dmg (${{matrix.arch}})
         path: artifact-dmg
 
-    - uses: actions/upload-artifact@master
+    - uses: actions/upload-artifact@v4
       name: Upload ZIP
       with:
         name: macOS .zip (${{matrix.arch}})
@@ -267,37 +269,37 @@ jobs:
         rpmvers: 'el/9 el/8 ol/6 ol/7'
         debvers: 'ubuntu/bionic ubuntu/focal ubuntu/hirsute ubuntu/impish ubuntu/jammy ubuntu/kinetic ubuntu/noble ubuntu/oracular debian/jessie debian/stretch debian/buster debian/bullseye debian/bookworm debian/trixie debian/forky debian/duke debian/forky debian/sid'
 
-    - uses: actions/upload-artifact@master
+    - uses: actions/upload-artifact@v4
       name: Upload AppImage (${{matrix.arch}})
       with:
         name: Linux AppImage (${{matrix.arch}})
         path: dist/*.AppImage
 
-    - uses: actions/upload-artifact@master
+    - uses: actions/upload-artifact@v4
       name: Upload DEB (${{matrix.arch}})
       with:
         name: Linux DEB (${{matrix.arch}})
         path: dist/*.deb
 
-    - uses: actions/upload-artifact@master
+    - uses: actions/upload-artifact@v4
       name: Upload RPM (${{matrix.arch}})
       with:
         name: Linux RPM (${{matrix.arch}})
         path: dist/*.rpm
 
-    - uses: actions/upload-artifact@master
+    - uses: actions/upload-artifact@v4
       name: Upload Pacman Package (${{matrix.arch}})
       with:
         name: Linux Pacman (${{matrix.arch}})
         path: dist/*.pacman
 
-    - uses: actions/upload-artifact@master
+    - uses: actions/upload-artifact@v4
       name: Upload Linux tarball (${{matrix.arch}})
       with:
         name: Linux tarball (${{matrix.arch}})
         path: dist/*.tar.gz
 
-    - uses: actions/upload-artifact@master
+    - uses: actions/upload-artifact@v4
       name: Upload web tarball (amd64 only)
       with:
         name: Web tarball
@@ -319,9 +321,7 @@ jobs:
     env:
       RUST_TARGET_TRIPLE: ${{matrix.rust_triple}}
       ARCH: ${{matrix.arch}}
-      # Branch name that enables DigiCert signing in PR builds for debugging.
-      # Change this value to match the feature branch you want to test signing on.
-      SIGN_ON_BRANCH: signing-debug
+      SIGN_WINDOWS: ${{ github.repository == 'Eugeny/tabby' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/') }}
 
     steps:
     - name: Checkout
@@ -338,7 +338,7 @@ jobs:
         echo "PATH=$newPath" >> $env:GITHUB_ENV
 
     - name: Decode certificate
-      if: (github.repository == 'Eugeny/tabby' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags'))
+      if: env.SIGN_WINDOWS == 'true'
       env:
         SM_CLIENT_CERT_FILE_B64: ${{ secrets.SM_CLIENT_CERT_FILE_B64 }}
       run: |
@@ -348,7 +348,7 @@ jobs:
       shell: bash
 
     - name: Setup Software Trust Manager
-      if: (github.repository == 'Eugeny/tabby' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags'))
+      if: env.SIGN_WINDOWS == 'true'
       uses: digicert/code-signing-software-trust-action@cb502242630f8556eb815a4f9c1e8c64d2a2d2a3 # v1.0.0
       env:
         SM_HOST: ${{ vars.SM_HOST }}
@@ -357,7 +357,7 @@ jobs:
         SM_CLIENT_CERT_PASSWORD: ${{ secrets.SM_CLIENT_CERT_PASSWORD }}
 
     - name: smctl diagnostics
-      if: (github.repository == 'Eugeny/tabby' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags'))
+      if: env.SIGN_WINDOWS == 'true'
       shell: powershell
       env:
         SM_LOG_LEVEL: TRACE
@@ -434,25 +434,23 @@ jobs:
         Get-Item extras\UAC.exe | Format-List FullName, Length, LastWriteTime
 
     - name: Build
-      shell: powershell
+      shell: bash
       run: |
         npm i -g yarn node-gyp
         yarn --network-timeout 1000000
         yarn run build
-        if ($LASTEXITCODE -ne 0) { throw "Application build failed" }
         node scripts/prepackage-plugins.mjs
-        if ($LASTEXITCODE -ne 0) { throw "Plugin packaging failed" }
       env:
         ARCH: ${{matrix.arch}}
 
     - name: Build packages without signing
       run: node scripts/build-windows.mjs
-      if: "! (github.repository == 'Eugeny/tabby' && github.event_name == 'push' && (startsWith(github.ref, 'refs/tags')))"
+      if: env.SIGN_WINDOWS != 'true'
       env:
         ARCH: ${{matrix.arch}}
 
     - name: Build and sign packages
-      if: (github.repository == 'Eugeny/tabby' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags'))
+      if: env.SIGN_WINDOWS == 'true'
       shell: powershell
       run: |
         Get-FileHash $env:SM_CLIENT_CERT_FILE -Algorithm MD5
@@ -541,14 +539,21 @@ jobs:
         mkdir artifact-portable
         mv dist/*-portable-*.zip artifact-portable/
 
-    - uses: actions/upload-artifact@master
+    - uses: actions/upload-artifact@v4
       name: Upload installer
       with:
         name: Windows installer (${{matrix.arch}})
         path: artifact-setup
 
-    - uses: actions/upload-artifact@master
+    - uses: actions/upload-artifact@v4
       name: Upload portable build
       with:
         name: Windows portable build (${{matrix.arch}})
         path: artifact-portable
+
+  Release:
+    needs: [Linux-Build, Windows-Build, macOS-Build]
+    if: github.repository == 'zhusha483611-glitch/tabby' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      contents: write
+    uses: ./.github/workflows/release.yml
