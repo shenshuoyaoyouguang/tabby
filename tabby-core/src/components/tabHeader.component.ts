@@ -98,7 +98,7 @@ export class TabHeaderComponent extends BaseComponent {
 
     @HostListener('mouseup', ['$event']) async onMouseUp ($event: MouseEvent) {
         if ($event.which === 2) {
-            this.app.closeTab(this.tab, true)
+            await this.app.closeTab(this.tab)
         }
     }
 

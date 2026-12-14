@@ -14,6 +14,10 @@ export abstract class HostWindowService {
     get windowMoved$ (): Observable<void> { return this.windowMoved }
     get windowFocused$ (): Observable<void> { return this.windowFocused }
 
+    /** Fired when this window takes over session persistence from a closed main window. */
+    get becameMainWindow$ (): Observable<void> { return this.becameMainWindow }
+
+    protected becameMainWindow = new Subject<void>()
     protected windowShown = new Subject<void>()
     protected windowCloseRequest = new Subject<void>()
     protected windowMoved = new Subject<void>()

@@ -47,6 +47,7 @@ export class ElectronHostWindow extends HostWindowService {
 
         electron.ipcRenderer.on('host:became-main-window', () => zone.run(() => {
             this.bootstrapData.isMainWindow = true
+            this.becameMainWindow.next()
         }))
 
         electron.ipcRenderer.on('host:window-maximized', () => zone.run(() => {

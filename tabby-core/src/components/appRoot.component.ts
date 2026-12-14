@@ -205,13 +205,12 @@ export class AppRootComponent {
 
     onTabsReordered (event: CdkDragDrop<BaseTabComponent[]>) {
         const tab: BaseTabComponent = event.item.data
-        if (!this.app.tabs.includes(tab)) {
-            if (tab.parent instanceof SplitTabComponent) {
-                tab.parent.removeTab(tab)
-                this.app.wrapAndAddTab(tab)
-            }
+        const parent = tab.parent
+        if (parent instanceof SplitTabComponent && parent.getAllTabs().length > 1) {
+            this.app.wrapAndAddTab(tab, event.currentIndex)
+        } else {
+            this.app.moveTabToIndex(parent ?? tab, event.currentIndex)
         }
-        this.app.moveTabToIndex(tab, event.currentIndex)
     }
 
     onTransfersChange () {

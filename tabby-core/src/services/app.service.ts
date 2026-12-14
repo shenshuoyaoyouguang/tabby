@@ -52,18 +52,14 @@ export class AppService {
     /** Tabs ordered by last use, most-recent first */
     get mruTabs (): BaseTabComponent[] { return this._mruTabs }
 
-    private lastTabIndex = 0
     private _activeTab: BaseTabComponent | null = null
-    private closedTabsStack: RecoveryToken[] = []
+    private closedTabsStack: { token: RecoveryToken, pane: boolean }[] = []
+    private closingTabs = new Set<BaseTabComponent>()
+    private closingWindow = false
 
     /** MRU list – most-recently-used tab is at index 0 */
     private _mruTabs: BaseTabComponent[] = []
-    /** Index into _mruTabs that the user is currently browsing (0 = "selected before traversal started") */
-    private mruTraversalIndex = 0
-    /** True while the user is holding a modifier and cycling through the MRU list */
     private mruTraversing = false
-    /** Set to true inside nextMRUTab/previousMRUTab so selectTab() skips the MRU update */
-    private skipMRUUpdate = false
 
     private activeTabChange = new Subject<BaseTabComponent|null>()
     private tabsChanged = new Subject<void>()
@@ -106,30 +102,40 @@ export class AppService {
         }, 30000)
 
         this.recoveryStateChangedHint.pipe(debounceTime(1000)).subscribe(() => {
-            this.tabRecovery.saveTabs(this.tabs)
-        })
-
-        config.ready$.toPromise().then(async () => {
-            if (this.bootstrapData.isMainWindow) {
-                if (config.store.recoverTabs) {
-                    const tabs = await this.tabRecovery.recoverTabs()
-                    for (const tab of tabs) {
-                        this.openNewTabRaw(tab)
-                    }
-                }
-                /** Continue to store the tabs even if the setting is currently off */
-                this.tabRecovery.enabled = true
+            if (!this.closingWindow) {
+                this.tabRecovery.saveTabs(this.tabs).catch(error => console.warn('Could not save tabs:', error))
             }
         })
 
+        // Only the initial main window should open the previous session. A promoted
+        // window already has its own tabs, which become the new recovery snapshot.
+        const restoreSession = this.bootstrapData.isMainWindow
+        const ready = config.ready$.toPromise()
+        ready.then(async () => {
+            if (restoreSession && config.store.recoverTabs) {
+                const tabs = await this.tabRecovery.recoverTabs()
+                for (const tab of tabs) {
+                    this.openNewTabRaw(tab)
+                }
+            }
+            this.tabRecovery.enabled = this.bootstrapData.isMainWindow
+        })
+        hostWindow.becameMainWindow$.subscribe(async () => {
+            await ready
+            this.tabRecovery.enabled = true
+            this.recoveryStateChangedHint.next()
+        })
+
         this.tabClosed$.subscribe(async () => {
-            if (!this.tabs.length && this.config.store.appearance.lastTabClosesWindow) {
+            if (!this.closingWindow && !this.tabs.length && this.config.store.appearance.lastTabClosesWindow) {
                 try {
                     await this.tabRecovery.saveTabs(this.tabs)
                 } catch (error) {
                     console.warn('Could not save the recovery state before closing the window:', error)
                 }
-                this.hostWindow.close()
+                if (!this.tabs.length) {
+                    this.hostWindow.close()
+                }
             }
         })
 
@@ -137,21 +143,16 @@ export class AppService {
     }
 
     addTabRaw (tab: BaseTabComponent, index: number|null = null): void {
-        if (index !== null) {
-            this.tabs.splice(index, 0, tab)
-        } else {
-            this.tabs.push(tab)
+        if (this.tabs.includes(tab)) {
+            return
         }
+        this.tabs.splice(this.clampTabIndexToBounds(tab, index ?? this.tabs.length), 0, tab)
 
         this.selectTab(tab)
         this.tabsChanged.next()
         this.tabOpened.next(tab)
 
-        if (this.bootstrapData.isMainWindow) {
-            tab.recoveryStateChangedHint$.subscribe(() => {
-                this.recoveryStateChangedHint.next()
-            })
-        }
+        tab.recoveryStateChangedHint$.subscribe(() => this.recoveryStateChangedHint.next())
 
         tab.titleChange$.subscribe(title => {
             if (tab === this._activeTab) {
@@ -160,6 +161,9 @@ export class AppService {
         })
 
         tab.destroyed$.subscribe(() => {
+            if (!this.tabs.includes(tab)) {
+                return
+            }
             this.removeTab(tab)
             this.tabRemoved.next(tab)
             this.tabClosed.next(tab)
@@ -169,21 +173,23 @@ export class AppService {
             tab.tabAdded$.subscribe(() => this.emitTabsChanged())
             tab.tabRemoved$.subscribe(() => this.emitTabsChanged())
             tab.tabAdopted$.subscribe(t => {
-                this.removeTab(t)
-                this.tabRemoved.next(t)
+                if (this.tabs.includes(t)) {
+                    this.removeTab(t)
+                    this.tabRemoved.next(t)
+                }
             })
         }
     }
 
     removeTab (tab: BaseTabComponent): void {
-        const newIndex = Math.min(this.tabs.length - 2, this.tabs.indexOf(tab))
-        this.tabs = this.tabs.filter((x) => x !== tab)
-        this._mruTabs = this._mruTabs.filter(t => t !== tab)
-        if (this.mruTraversalIndex >= this._mruTabs.length) {
-            this.mruTraversalIndex = Math.max(0, this._mruTabs.length - 1)
+        const index = this.tabs.indexOf(tab)
+        if (index === -1) {
+            return
         }
+        this.tabs = this.tabs.filter(t => t !== tab)
+        this._mruTabs = this._mruTabs.filter(t => t !== tab)
         if (tab === this._activeTab) {
-            this.selectTab(this.tabs[newIndex])
+            this.selectTab(this.tabs.length ? this.tabs[Math.min(index, this.tabs.length - 1)] : null)
         }
         this.tabsChanged.next()
     }
@@ -214,43 +220,56 @@ export class AppService {
     /**
      * Adds an existing tab while wrapping it in a SplitTabComponent
      */
-    wrapAndAddTab (tab: BaseTabComponent): SplitTabComponent {
+    wrapAndAddTab (tab: BaseTabComponent, index: number|null = null): SplitTabComponent {
         const splitTab = this.tabsService.create({ type: SplitTabComponent })
         splitTab.addTab(tab, null, 'r')
-        this.addTabRaw(splitTab)
+        this.addTabRaw(splitTab, index)
         return splitTab
     }
 
     async reopenLastTab (): Promise<BaseTabComponent|null> {
-        const token = this.closedTabsStack.pop()
-        if (token) {
-            const recoveredTab = await this.tabRecovery.recoverTab(token)
-            if (recoveredTab) {
-                const tab = this.tabsService.create(recoveredTab)
-                if (this.activeTab) {
-                    this.addTabRaw(tab, this.tabs.indexOf(this.activeTab) + 1)
-                } else {
-                    this.addTabRaw(tab)
-                }
-                return tab
-            }
+        const entry = this.closedTabsStack.pop()
+        if (!entry) {
+            return null
         }
-        return null
+        const recovered = await this.tabRecovery.recoverTab(entry.token)
+        if (!recovered) {
+            return null
+        }
+        const tab = this.tabsService.create(recovered)
+        const index = this.activeTab ? this.tabs.indexOf(this.activeTab) + 1 : null
+        if (entry.pane) {
+            return this.wrapAndAddTab(tab, index)
+        }
+        this.addTabRaw(tab, index)
+        return tab
     }
 
     selectTab (tab: BaseTabComponent|null): void {
-        if (tab && this._activeTab === tab) {
-            this._activeTab.emitFocused()
+        // Notifications can refer to a pane, or to a tab that has since closed.
+        if (tab && !this.tabs.includes(tab)) {
+            const parent = this.getParentTab(tab)
+            if (parent) {
+                this.selectTab(parent)
+                parent.focus(tab)
+            }
             return
         }
-        // Stepping through the MRU list shouldn't rewrite "last tab" on every step -
-        // after a traversal it should still point at where the traversal started.
-        if (!this.skipMRUUpdate) {
-            if (this._activeTab && this.tabs.includes(this._activeTab)) {
-                this.lastTabIndex = this.tabs.indexOf(this._activeTab)
-            } else {
-                this.lastTabIndex = 0
-            }
+        this.recordSelection(tab)
+        this.activateTab(tab)
+    }
+
+    private recordSelection (tab: BaseTabComponent|null): void {
+        this.mruTraversing = false
+        if (tab) {
+            this._mruTabs = [tab, ...this._mruTabs.filter(t => t !== tab)]
+        }
+    }
+
+    private activateTab (tab: BaseTabComponent|null): void {
+        if (this._activeTab === tab) {
+            tab?.emitFocused()
+            return
         }
         if (this._activeTab) {
             this._activeTab.clearActivity()
@@ -260,20 +279,12 @@ export class AppService {
         this._activeTab = tab
         this.activeTabChange.next(tab)
         setImmediate(() => {
-            this._activeTab?.emitFocused()
-            this._activeTab?.emitVisibility(true)
+            if (tab && this._activeTab === tab) {
+                tab.emitFocused()
+                tab.emitVisibility(true)
+            }
         })
-        const active = this._activeTab
-        this.hostWindow.setTitle(active ? active.customTitle || active.title : undefined)
-
-        // Keep the MRU list up-to-date. nextMRUTab/previousMRUTab set skipMRUUpdate so the
-        // list stays stable while the user is cycling through it.
-        if (!this.skipMRUUpdate && tab) {
-            this._mruTabs = [tab, ...this._mruTabs.filter(t => t !== tab)]
-            // Any non-MRU selection commits an ongoing traversal.
-            this.mruTraversalIndex = 0
-            this.mruTraversing = false
-        }
+        this.hostWindow.setTitle(tab ? tab.customTitle || tab.title : undefined)
     }
 
     getParentTab (tab: BaseTabComponent): SplitTabComponent|null {
@@ -289,10 +300,10 @@ export class AppService {
 
     /** Switches between the current tab and the previously active one */
     toggleLastTab (): void {
-        if (!this.lastTabIndex || this.lastTabIndex >= this.tabs.length) {
-            this.lastTabIndex = 0
+        const previous = this._mruTabs.find(tab => tab !== this.activeTab)
+        if (previous) {
+            this.selectTab(previous)
         }
-        this.selectTab(this.tabs[this.lastTabIndex])
     }
 
     /**
@@ -316,14 +327,9 @@ export class AppService {
         if (count <= 1) {
             return
         }
-        if (!this.mruTraversing) {
-            this.mruTraversing = true
-            this.mruTraversalIndex = 0
-        }
-        this.mruTraversalIndex = (this.mruTraversalIndex + delta + count) % count
-        this.skipMRUUpdate = true
-        this.selectTab(this._mruTabs[this.mruTraversalIndex])
-        this.skipMRUUpdate = false
+        this.mruTraversing = true
+        const index = this._activeTab ? this._mruTabs.indexOf(this._activeTab) : 0
+        this.activateTab(this._mruTabs[(index + delta + count) % count])
     }
 
     /**
@@ -332,14 +338,9 @@ export class AppService {
      * Should be called when the user releases the modifier key.
      */
     commitMRUTraversal (): void {
-        if (!this.mruTraversing || !this._mruTabs.length) {
-            this.mruTraversing = false
-            return
+        if (this.mruTraversing) {
+            this.recordSelection(this._activeTab)
         }
-        const selectedTab = this._mruTabs[this.mruTraversalIndex]
-        this.mruTraversing = false
-        this.mruTraversalIndex = 0
-        this._mruTabs = [selectedTab, ...this._mruTabs.filter(t => t !== selectedTab)]
     }
 
     nextTab (): void {
@@ -440,19 +441,12 @@ export class AppService {
     }
 
     getTabReorderBounds (tab: BaseTabComponent): { min: number, max: number } {
-        if (!this.tabs.includes(tab)) {
-            return { min: 0, max: Math.max(this.tabs.length - 1, 0) }
-        }
-        if (tab.pinned) {
-            return {
-                min: 0,
-                max: Math.max(this.getPinnedTabCount() - 1, 0),
-            }
-        }
-        return {
-            min: this.getPinnedTabCount(),
-            max: Math.max(this.tabs.length - 1, 0),
-        }
+        // Compute positions among the other tabs, for both insertion and reordering.
+        const present = this.tabs.includes(tab)
+        const pinned = this.getPinnedTabCount() - (present && tab.pinned ? 1 : 0)
+        return tab.pinned
+            ? { min: 0, max: pinned }
+            : { min: pinned, max: this.tabs.length - (present ? 1 : 0) }
     }
 
     clampTabIndexToBounds (tab: BaseTabComponent, index: number): number {
@@ -492,22 +486,62 @@ export class AppService {
         this.tabsChanged.next()
     }
 
-    async closeTab (tab: BaseTabComponent, checkCanClose?: boolean, ignorePinned = false): Promise<void> {
-        if (!this.tabs.includes(tab)) {
-            return
+    async closeTab (tab: BaseTabComponent, checkCanClose = true, ignorePinned = false): Promise<void> {
+        await this.closeOrRestartTab(tab, { checkCanClose, ignorePinned })
+    }
+
+    /** Recheck ownership after async prompts and snapshots, including any panes added meanwhile. */
+    private watchCloseTarget (tab: BaseTabComponent): () => boolean {
+        if (tab instanceof SplitTabComponent) {
+            const panes = new Set(tab.getAllTabs())
+            return () => this.tabs.includes(tab) && tab.getAllTabs().every(pane => panes.has(pane))
         }
-        if (tab.effectivelyPinned && !ignorePinned) {
-            return
+        return () => this.tabs.includes(tab)
+    }
+
+    private async closeOrRestartTab (
+        tab: BaseTabComponent,
+        { checkCanClose, ignorePinned, restart = false }: { checkCanClose: boolean, ignorePinned: boolean, restart?: boolean },
+    ): Promise<BaseTabComponent|null> {
+        const parent = this.getParentTab(tab)
+        const owner = parent ?? tab
+        if (this.closingWindow || this.closingTabs.has(owner) || !this.tabs.includes(owner) || (tab.effectivelyPinned && !ignorePinned)) {
+            return null
         }
-        if (checkCanClose && !await tab.canClose()) {
-            return
+        // Closing the last pane closes the whole tab. Keep the wrapper's title and layout for undo.
+        const target = parent?.getAllTabs().length === 1 ? parent : tab
+        const ownerUnchanged = this.watchCloseTarget(owner)
+        const stillOpen = () => ownerUnchanged() && (!parent || parent.getAllTabs().includes(tab)) &&
+            (ignorePinned || !tab.effectivelyPinned)
+
+        this.closingTabs.add(owner)
+        try {
+            if ((checkCanClose && !await target.canClose()) || !stillOpen()) {
+                return null
+            }
+            const token = await this.tabRecovery.getFullRecoveryToken(target, { includeState: true })
+            if (restart) {
+                const recovered = token && await this.tabRecovery.recoverTab(token)
+                if (!recovered || !stillOpen()) {
+                    return null
+                }
+                const reopened = this.tabsService.create(recovered)
+                this.addTabRaw(reopened, this.tabs.indexOf(owner) + 1)
+                target.destroy()
+                return reopened
+            }
+            if (!stillOpen()) {
+                return null
+            }
+            if (token) {
+                this.closedTabsStack.push({ token, pane: target !== owner })
+                this.closedTabsStack = this.closedTabsStack.slice(-5)
+            }
+            target.destroy()
+            return null
+        } finally {
+            this.closingTabs.delete(owner)
         }
-        const token = await this.tabRecovery.getFullRecoveryToken(tab, { includeState: true })
-        if (token) {
-            this.closedTabsStack.push(token)
-            this.closedTabsStack = this.closedTabsStack.slice(-5)
-        }
-        tab.destroy()
     }
 
     async duplicateTab (tab: BaseTabComponent): Promise<BaseTabComponent|null> {
@@ -522,46 +556,47 @@ export class AppService {
         if (!this.tabs.includes(tab)) {
             return null
         }
-
-        const token = await this.tabRecovery.getFullRecoveryToken(tab, { includeState: true })
-        if (!token) {
-            return null
-        }
-
-        const recoveredTab = await this.tabRecovery.recoverTab(token)
-        if (!recoveredTab) {
-            return null
-        }
-
-        const reopened = this.tabsService.create(recoveredTab)
-        this.addTabRaw(reopened, this.tabs.indexOf(tab) + 1)
-        await this.closeTab(tab, false, true)
-
-        return reopened
+        return this.closeOrRestartTab(tab, { checkCanClose: true, ignorePinned: true, restart: true })
     }
 
-    /**
-     * Attempts to close all tabs, returns false if one of the tabs blocked closure
-     */
+    /** Attempts to close all tabs, returning false if any tab blocked closure. */
     async closeAllTabs (): Promise<boolean> {
-        for (const tab of this.tabs) {
-            if (!await tab.canClose()) {
-                return false
-            }
-        }
-        for (const tab of this.tabs) {
-            tab.destroy(true)
-        }
-        return true
+        return this.closeAll(false)
     }
 
     async closeWindow (): Promise<void> {
-        await this.tabRecovery.saveTabs(this.tabs)
-        this.tabRecovery.enabled = false
-        if (await this.closeAllTabs()) {
-            this.hostWindow.close()
-        } else {
-            this.tabRecovery.enabled = true
+        await this.closeAll(true)
+    }
+
+    private async closeAll (closeWindow: boolean): Promise<boolean> {
+        if (this.closingWindow || this.closingTabs.size) {
+            return false
+        }
+        this.closingWindow = true
+        try {
+            const targets = new Map(this.tabs.map(tab => [tab, this.watchCloseTarget(tab)]))
+            for (const tab of targets.keys()) {
+                if (!await tab.canClose()) {
+                    return false
+                }
+            }
+            if (closeWindow) {
+                await this.tabRecovery.saveTabs(this.tabs)
+            }
+            // Never destroy a new tab that was not part of the confirmation pass.
+            if (this.tabs.some(tab => !targets.get(tab)?.())) {
+                return false
+            }
+            for (const tab of [...this.tabs]) {
+                tab.destroy()
+            }
+            if (closeWindow) {
+                this.hostWindow.close()
+                this.tabRecovery.enabled = false
+            }
+            return true
+        } finally {
+            this.closingWindow = false
         }
     }
 

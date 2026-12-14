@@ -10,6 +10,7 @@ import { NewTabParameters } from './tabs.service'
 export class TabRecoveryService {
     logger: Logger
     enabled = false
+    private saveVersion = 0
 
     private constructor (
         @Inject(TabRecoveryProvider) private tabRecoveryProviders: TabRecoveryProvider<BaseTabComponent>[]|null,
@@ -19,15 +20,20 @@ export class TabRecoveryService {
         this.logger = log.create('tabRecovery')
     }
 
+    private canSave (): boolean {
+        return this.enabled && this.config.store.recoverTabs
+    }
+
     async saveTabs (tabs: BaseTabComponent[]): Promise<void> {
-        if (!this.enabled || !this.config.store.recoverTabs) {
+        if (!this.canSave()) {
             return
         }
-        window.localStorage.tabsRecovery = JSON.stringify(
-            (await Promise.all(
-                tabs.map(async tab => this.getFullRecoveryToken(tab, { includeState: true })),
-            )).filter(token => !!token),
-        )
+        // An earlier, slower snapshot must not overwrite a later save (including window close).
+        const version = ++this.saveVersion
+        const tokens = await Promise.all(tabs.map(tab => this.getFullRecoveryToken(tab, { includeState: true })))
+        if (version === this.saveVersion && this.canSave()) {
+            window.localStorage.tabsRecovery = JSON.stringify(tokens.filter(token => !!token))
+        }
     }
 
     async getFullRecoveryToken (tab: BaseTabComponent, options?: GetRecoveryTokenOptions): Promise<RecoveryToken|null> {

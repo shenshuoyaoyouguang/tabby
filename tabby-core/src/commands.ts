@@ -111,13 +111,7 @@ export class CoreCommandProvider extends CommandProvider {
                     weight: 99,
                     group: 'core:close',
                     hotkey: 'close-tab',
-                    run: tab.effectivelyPinned ? undefined : async () => {
-                        if (this.app.tabs.includes(tab)) {
-                            this.app.closeTab(tab, true)
-                        } else {
-                            tab.destroy()
-                        }
-                    },
+                    run: tab.effectivelyPinned ? undefined : async () => this.app.closeTab(tab),
                 })
             }
 
@@ -127,9 +121,7 @@ export class CoreCommandProvider extends CommandProvider {
                 locations: [CommandLocation.TabBodyMenu],
                 weight: 99,
                 group: 'core:close',
-                run: tab.effectivelyPinned ? undefined : async () => {
-                    tab.destroy()
-                },
+                run: tab.effectivelyPinned ? undefined : async () => this.app.closeTab(tab),
             })
 
             if (!context.tab.parent) {
@@ -141,7 +133,7 @@ export class CoreCommandProvider extends CommandProvider {
                     group: 'core:close',
                     run: async () => {
                         for (const t of this.app.tabs.filter(x => x !== tab)) {
-                            this.app.closeTab(t, true)
+                            await this.app.closeTab(t)
                         }
                     },
                 },
@@ -153,7 +145,7 @@ export class CoreCommandProvider extends CommandProvider {
                     group: 'core:close',
                     run: async () => {
                         for (const t of this.app.tabs.slice(this.app.tabs.indexOf(tab) + 1)) {
-                            this.app.closeTab(t, true)
+                            await this.app.closeTab(t)
                         }
                     },
                 },
@@ -165,7 +157,7 @@ export class CoreCommandProvider extends CommandProvider {
                     group: 'core:close',
                     run: async () => {
                         for (const t of this.app.tabs.slice(0, this.app.tabs.indexOf(tab))) {
-                            this.app.closeTab(t, true)
+                            await this.app.closeTab(t)
                         }
                     },
                 }])
@@ -320,7 +312,7 @@ export class CoreCommandProvider extends CommandProvider {
                     label: this.translate.instant('Close focused pane'),
                     locations: [],
                     hotkey: 'close-pane',
-                    run: tab.effectivelyPinned ? undefined : async () => tab.destroy(),
+                    run: tab.effectivelyPinned ? undefined : async () => this.app.closeTab(tab),
                 })
                 if (split.getAllTabs().length > 1) {
                     const paneActions: [string, string, () => void][] = [
