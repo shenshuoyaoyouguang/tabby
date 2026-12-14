@@ -36,6 +36,7 @@ export class ElectronHostWindow extends HostWindowService {
         electron.ipcRenderer.on('host:window-close-request', () => zone.run(() => {
             this.windowCloseRequest.next()
         }))
+        electron.ipcRenderer.on('host:window-close-cancelled', () => zone.run(() => this.windowCloseCancelled.next()))
 
         electron.ipcRenderer.on('host:window-moved', () => zone.run(() => {
             this.windowMoved.next()

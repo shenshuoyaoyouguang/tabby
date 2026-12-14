@@ -82,14 +82,21 @@ test('existing window receives CSS coordinates, including negative screen origin
     assert.deepEqual(controller.drop(sender, cursor, false), { position: cursor })
 })
 
-test('source and invalid drops cancel, only-tab desktop drop repositions the original window', () => {
+test('invalid drops cancel and only-tab desktop drop repositions the original window', () => {
     const { controller, sender, moves } = fixture()
-    for (const point of [{ x: 5, y: 500 }, { x: NaN, y: 0 }, { x: 900, y: 980 }]) {
+    for (const point of [{ x: NaN, y: 0 }, { x: 900, y: 980 }]) {
         assert.equal(controller.drop(sender, point, true), null)
     }
     assert.deepEqual(moves, [])
     assert.equal(controller.drop(sender, { x: 800, y: 100 }, true), null)
     assert.deepEqual(moves, [[760, 80]])
+})
+
+test('a release beyond the tab bar but inside the source window can still detach', () => {
+    const { controller, sender, cursor } = fixture()
+    cursor.x = 100
+    cursor.y = 80
+    assert.deepEqual(controller.drop(sender, cursor, false), { position: cursor })
 })
 
 test('preview is non-interactive, scales the snapshot and clears hover on cancellation', async () => {

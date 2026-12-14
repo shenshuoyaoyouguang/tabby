@@ -60,7 +60,7 @@ export class AppService {
     private closingTabs = new Set<BaseTabComponent>()
     private closingWindow = false
     private removingFailedHandoff = false
-    private readonly detachedOwners = new Map<string, { tab: BaseTabComponent, index: number, restore?: () => Promise<void> }>()
+    private readonly detachedOwners = new Map<string, { tab: BaseTabComponent, index: number, restore?: () => Promise<boolean> }>()
     private readonly handoff = new TabHandoff(this, this.hostApp, this.tabRecovery)
     readonly consumedTabDrops = new WeakSet<Event>()
 
@@ -107,7 +107,13 @@ export class AppService {
             }
             this.detachedOwners.delete(id)
             if (this.config.store.appearance.returnDetachedTabsOnClose !== false && !this.closingWindow && detached.restore) {
-                void detached.restore().then(() => this.addTabRaw(detached.tab, detached.index)).catch(error => {
+                void detached.restore().then(restored => {
+                    if (restored) {
+                        this.addTabRaw(detached.tab, detached.index)
+                    } else {
+                        detached.tab.destroy()
+                    }
+                }).catch(error => {
                     console.warn('Could not restore tab after closing its window:', error)
                     detached.tab.destroy()
                 })
@@ -148,12 +154,14 @@ export class AppService {
                         params.inputs = sessions ? { ...params.inputs, sessionHandoffSessions: sessions.map(session => ({
                             ...session,
                             port: createSessionHandoffPort(port, session.id),
-                        })), sessionHandoffCloseWindowOnFailure: true } : {
+                        })), sessionHandoffCloseWindowOnFailure: true, sessionHandoffId: launch.handoffId } : {
                             ...params.inputs,
                             sessionHandoffPort: port,
                             savedState: launch.terminalState,
                             savedStateIsLive: true,
                             sessionHandoffCloseWindowOnFailure: true,
+                            sessionHandoffId: launch.handoffId,
+                            sessionHandoffSessionId: launch.handoffId,
                         }
                     } else {
                         params.inputs = {
@@ -162,6 +170,8 @@ export class AppService {
                             savedState: sessions?.[0].terminalState ?? launch.terminalState,
                             savedStateIsLive: true,
                             sessionHandoffCloseWindowOnFailure: true,
+                            sessionHandoffId: launch.handoffId,
+                            sessionHandoffSessionId: sessions?.[0].id ?? launch.handoffId,
                         }
                     }
                     this.openNewTab(params)
@@ -181,6 +191,10 @@ export class AppService {
         })
         hostWindow.becameMainWindow$.subscribe(async () => {
             await ready
+            this.tabRecovery.enabled = true
+            this.recoveryStateChangedHint.next()
+        })
+        hostWindow.windowCloseCancelled$.subscribe(() => {
             this.tabRecovery.enabled = true
             this.recoveryStateChangedHint.next()
         })
@@ -208,6 +222,7 @@ export class AppService {
         try {
             const params = await this.tabRecovery.recoverTab(launch.recoveryToken)
             if (!params) {
+                this.hostApp.rejectDetachedTab(launch.handoffId)
                 return
             }
             const port = await this.hostApp.acceptDetachedTab(launch.handoffId)
@@ -216,12 +231,14 @@ export class AppService {
                 params.inputs = sessions ? { ...params.inputs, sessionHandoffSessions: sessions.map(session => ({
                     ...session,
                     port: createSessionHandoffPort(port, session.id),
-                })), sessionHandoffCloseWindowOnFailure: false } : {
+                })), sessionHandoffCloseWindowOnFailure: false, sessionHandoffId: launch.handoffId } : {
                     ...params.inputs,
                     sessionHandoffPort: port,
                     savedState: launch.terminalState,
                     savedStateIsLive: true,
                     sessionHandoffCloseWindowOnFailure: false,
+                    sessionHandoffId: launch.handoffId,
+                    sessionHandoffSessionId: launch.handoffId,
                 }
             } else {
                 params.inputs = {
@@ -230,6 +247,8 @@ export class AppService {
                     savedState: sessions?.[0].terminalState ?? launch.terminalState,
                     savedStateIsLive: true,
                     sessionHandoffCloseWindowOnFailure: false,
+                    sessionHandoffId: launch.handoffId,
+                    sessionHandoffSessionId: sessions?.[0].id ?? launch.handoffId,
                 }
             }
             const index = launch.point ? tabDropIndex(launch.point.x, launch.point.y) : null
@@ -316,7 +335,7 @@ export class AppService {
     }
 
     /** Remove the view without closing the live session backing the new window. */
-    releaseTab (tab: BaseTabComponent, handoffId: string, restore?: () => Promise<void>): void {
+    releaseTab (tab: BaseTabComponent, handoffId: string, restore?: () => Promise<boolean>): void {
         this.detachedOwners.set(handoffId, { tab, index: this.tabs.indexOf(tab), restore })
         tab.destroyed$.subscribe(() => {
             this.detachedOwners.delete(handoffId)
@@ -735,6 +754,14 @@ export class AppService {
             if (closeWindow && this.config.store.appearance.returnDetachedTabsOnClose !== false) {
                 const panes = this.tabs.flatMap(tab => tab instanceof SplitTabComponent ? tab.getAllTabs() : [tab])
                 await Promise.all(panes.map(pane => (pane as BaseTabComponent & { returnSessionToOwner?: () => Promise<void> }).returnSessionToOwner?.()))
+            }
+            if (this.tabs.some(tab => !targets.has(tab) || !targets.get(tab)?.())) {
+                for (const tab of [...this.tabs]) {
+                    if (targets.get(tab)?.()) {
+                        tab.destroy()
+                    }
+                }
+                return false
             }
             for (const tab of [...this.tabs]) {
                 tab.destroy()

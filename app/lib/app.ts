@@ -21,6 +21,10 @@ interface TabHandoff {
     sourceContents: WebContents
     accepted: boolean
     ownedDestination: boolean
+    expectedSessions: Set<string>
+    returnedSessions: Set<string>
+    released: boolean
+    closedSubscription?: { unsubscribe: () => void }
 }
 
 export class Application {
@@ -57,6 +61,7 @@ export class Application {
         ipcMain.handle('app:accept-detached-tab', async (event, handoffId: string) => this.acceptDetachedTab(event.sender, handoffId))
         ipcMain.on('app:reject-detached-tab', (event, handoffId: string) => this.rejectDetachedTab(event.sender, handoffId))
         ipcMain.on('app:detached-session-closed', (event, handoffId: string) => this.releaseTabHandoff(event.sender, handoffId))
+        ipcMain.on('app:detached-session-returned', (event, handoffId: string, sessionId: string) => this.returnDetachedSession(event.sender, handoffId, sessionId))
         ipcMain.on('app:cancel-detached-tab', (event, handoffId: string) => this.cancelTabHandoff(event.sender, handoffId))
         ipcMain.handle('app:save-config', async (event, config) => {
             await saveConfig(config)
@@ -163,17 +168,28 @@ export class Application {
             return false
         }
         this.pendingTabHandoffs.add(data.handoffId)
-        const handoff: TabHandoff = { source, destination: requestedTarget ?? null, sourceContents, accepted: false, ownedDestination: !requestedTarget }
+        const expectedSessions = new Set<string>((data.sessions ?? []).map((session: any) => session.id))
+        if (!expectedSessions.size) {
+            expectedSessions.add(data.handoffId)
+        }
+        const handoff: TabHandoff = {
+            source, destination: requestedTarget ?? null, sourceContents, accepted: false, ownedDestination: !requestedTarget,
+            expectedSessions, returnedSessions: new Set(), released: false,
+        }
         this.tabHandoffs.set(data.handoffId, handoff)
         try {
             const ready = requestedTarget ? Promise.resolve(requestedTarget) : this.newWindow({ detachedTab: data })
             const destination = requestedTarget ?? this.windows[this.windows.length - 1]!
             handoff.destination = destination
-            destination.closed$.subscribe(() => {
+            handoff.closedSubscription = destination.closed$.subscribe(() => {
                 if (handoff.accepted) {
-                    sourceContents.send('host:detached-session-window-closed', data.handoffId)
+                    if (!sourceContents.isDestroyed()) {
+                        sourceContents.send('host:detached-session-window-closed', data.handoffId)
+                    }
                 } else {
-                    sourceContents.send('host:detached-session-failed', data.handoffId)
+                    if (!sourceContents.isDestroyed()) {
+                        sourceContents.send('host:detached-session-failed', data.handoffId)
+                    }
                     this.releaseTabHandoff(sourceContents, data.handoffId)
                 }
                 if (handoff.accepted) {
@@ -188,7 +204,7 @@ export class Application {
             }
             return true
         } catch (error) {
-            this.tabHandoffs.delete(data.handoffId)
+            this.releaseTabHandoff(sourceContents, data.handoffId)
             console.error('Could not create detached tab window:', error)
             return false
         } finally {
@@ -222,7 +238,9 @@ export class Application {
         if (!handoff || handoff.destination?.webContents !== destinationContents) {
             return
         }
-        handoff.sourceContents.send('host:detached-session-failed', handoffId)
+        if (!handoff.sourceContents.isDestroyed()) {
+            handoff.sourceContents.send('host:detached-session-failed', handoffId)
+        }
         if (handoff.ownedDestination) {
             handoff.destination.close()
         }
@@ -249,13 +267,27 @@ export class Application {
         this.releaseTabHandoff(sourceContents, handoffId)
     }
 
+    private returnDetachedSession (destinationContents: WebContents, handoffId: string, sessionId: string): void {
+        const handoff = this.tabHandoffs.get(handoffId)
+        if (!handoff || handoff.destination?.webContents !== destinationContents || !handoff.expectedSessions.has(sessionId)) {
+            return
+        }
+        handoff.returnedSessions.add(sessionId)
+        if (handoff.returnedSessions.size === handoff.expectedSessions.size && !handoff.released) {
+            handoff.released = true
+            handoff.source.releaseHandoff()
+        }
+    }
+
     private releaseTabHandoff (sourceContents: WebContents, handoffId: string): void {
         const handoff = this.tabHandoffs.get(handoffId)
         if (!handoff || handoff.sourceContents !== sourceContents) {
             return
         }
         this.tabHandoffs.delete(handoffId)
-        if (handoff.accepted) {
+        handoff.closedSubscription?.unsubscribe()
+        if (handoff.accepted && !handoff.released) {
+            handoff.released = true
             handoff.source.releaseHandoff()
         }
     }

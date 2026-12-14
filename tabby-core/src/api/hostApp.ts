@@ -37,9 +37,15 @@ export interface TabDragDrop {
 export function createSessionHandoffPort (port: MessagePort, id: string): MessagePort {
     let onmessage: ((event: MessageEvent) => void)|null = null
     let onmessageerror: ((event: MessageEvent) => void)|null = null
+    const pending: MessageEvent[] = []
     const message = (event: MessageEvent) => {
         if (event.data?.sessionId === id) {
-            onmessage?.({ ...event, data: event.data.message })
+            const sessionEvent = { ...event, data: event.data.message } as MessageEvent
+            if (onmessage) {
+                onmessage(sessionEvent)
+            } else {
+                pending.push(sessionEvent)
+            }
         }
     }
     const messageError = (event: MessageEvent) => onmessageerror?.(event)
@@ -54,7 +60,14 @@ export function createSessionHandoffPort (port: MessagePort, id: string): Messag
         },
         start: () => undefined,
         get onmessage () { return onmessage as any },
-        set onmessage (handler: any) { onmessage = handler },
+        set onmessage (handler: any) {
+            onmessage = handler
+            if (handler) {
+                for (const event of pending.splice(0)) {
+                    handler(event)
+                }
+            }
+        },
         get onmessageerror () { return onmessageerror as any },
         set onmessageerror (handler: any) { onmessageerror = handler },
     } as MessagePort
@@ -113,6 +126,9 @@ export abstract class HostAppService {
 
     // eslint-disable-next-line @typescript-eslint/no-empty-function
     releaseDetachedTab (_handoffId: string): void { }
+
+    // eslint-disable-next-line @typescript-eslint/no-empty-function
+    returnDetachedSession (_handoffId: string, _sessionId: string): void { }
 
     // eslint-disable-next-line @typescript-eslint/no-empty-function
     emitReady (): void { }

@@ -140,6 +140,10 @@ export class ElectronHostAppService extends HostAppService {
         this.electron.ipcRenderer.send('app:detached-session-closed', handoffId)
     }
 
+    returnDetachedSession (handoffId: string, sessionId: string): void {
+        this.electron.ipcRenderer.send('app:detached-session-returned', handoffId, sessionId)
+    }
+
     async acceptDetachedTab (handoffId: string): Promise<MessagePort> {
         const port = this.handoffPortPromise(handoffId)
         try {

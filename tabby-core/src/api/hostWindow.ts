@@ -11,6 +11,7 @@ export abstract class HostWindowService {
      * Fired when the window close button is pressed
      */
     get windowCloseRequest$ (): Observable<void> { return this.windowCloseRequest }
+    get windowCloseCancelled$ (): Observable<void> { return this.windowCloseCancelled }
     get windowMoved$ (): Observable<void> { return this.windowMoved }
     get windowFocused$ (): Observable<void> { return this.windowFocused }
 
@@ -20,6 +21,7 @@ export abstract class HostWindowService {
     protected becameMainWindow = new Subject<void>()
     protected windowShown = new Subject<void>()
     protected windowCloseRequest = new Subject<void>()
+    protected windowCloseCancelled = new Subject<void>()
     protected windowMoved = new Subject<void>()
     protected windowFocused = new Subject<void>()
 

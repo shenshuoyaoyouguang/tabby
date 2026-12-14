@@ -23,6 +23,18 @@ class TestSession extends BaseSession {
 }
 
 describe('cross-window terminal handoff', () => {
+    it('buffers the first session message until a split pane attaches its listener', async () => {
+        const { port1, port2 } = new MessageChannel()
+        const panePort = createSessionHandoffPort(port2 as unknown as MessagePort, 'pane')
+        port1.postMessage({ sessionId: 'pane', message: { type: 'state', state: 'early state' } })
+        await new Promise(resolve => setImmediate(resolve))
+
+        const view = new DetachedTerminalSession(logger, panePort)
+        assert.equal(await view.waitForState(), 'early state')
+        await view.destroy()
+        port1.close()
+    })
+
     it('keeps one live session, state and ordered I/O through attach and close', async () => {
         const owner = new TestSession()
         owner.emit('before snapshot')
@@ -97,11 +109,11 @@ describe('cross-window terminal handoff', () => {
         await attached
         handoff.commit()
 
-        await view.returnToOwner()
+        await view.returnToOwner(async () => 'returned screen')
         assert.equal(owner.open, true)
         assert.equal(released, true)
         owner.emit('returning output')
-        assert.deepEqual(handoff.resume().map(data => data.toString()), ['returning output'])
+        assert.deepEqual(handoff.resume(), { state: 'returned screen', output: [Buffer.from('returning output')] })
     })
 
     it('multiplexes every pane of a split tab over one window handoff', async () => {

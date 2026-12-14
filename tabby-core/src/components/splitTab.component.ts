@@ -204,8 +204,11 @@ export class SplitTabComponent extends BaseTabComponent implements AfterViewInit
     /** @hidden */
     _recoveredState: any
     sessionHandoffPort?: MessagePort
+    sessionHandoffId?: string
+    sessionHandoffSessionId?: string
     savedState?: string
     sessionHandoffSessions?: { id: string, terminalState: string, port: MessagePort }[]
+    sessionHandoffCloseWindowOnFailure = true
 
     /** @hidden */
     _spanners: SplitSpannerInfo[] = []
@@ -1014,6 +1017,9 @@ export class SplitTabComponent extends BaseTabComponent implements AfterViewInit
                         sessionHandoffPort: handoff.port,
                         savedState: handoff.terminalState,
                         savedStateIsLive: true,
+                        sessionHandoffCloseWindowOnFailure: this.sessionHandoffCloseWindowOnFailure,
+                        sessionHandoffId: this.sessionHandoffId,
+                        sessionHandoffSessionId: handoff.id,
                     }
                 } else if (this.sessionHandoffPort) {
                     recovered.inputs = {
@@ -1021,6 +1027,9 @@ export class SplitTabComponent extends BaseTabComponent implements AfterViewInit
                         sessionHandoffPort: this.sessionHandoffPort,
                         savedState: this.savedState,
                         savedStateIsLive: true,
+                        sessionHandoffCloseWindowOnFailure: this.sessionHandoffCloseWindowOnFailure,
+                        sessionHandoffId: this.sessionHandoffId,
+                        sessionHandoffSessionId: this.sessionHandoffSessionId,
                     }
                     this.sessionHandoffPort = undefined
                 }

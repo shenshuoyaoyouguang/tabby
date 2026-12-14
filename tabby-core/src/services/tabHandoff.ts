@@ -5,15 +5,16 @@ import { HostAppService, createSessionHandoffPort } from '../api/hostApp'
 
 interface HandoffTab extends BaseTabComponent {
     prepareSessionHandoff?: () => Promise<HandoffSession>
-    restoreSessionHandoff: (state: string, resume?: () => Buffer[]) => Promise<void>
+    restoreSessionHandoff: (state: string, resume?: () => { state: string, output: Buffer[] }) => Promise<void>
 }
 
 interface HandoffSession {
     terminalState: string
+    isAlive: () => boolean
     attach: (port: MessagePort) => Promise<void>
     commit: () => void
     cancel: () => void
-    resume: () => Buffer[]
+    resume: () => { state: string, output: Buffer[] }
 }
 
 function annotateSessionIndices (token: any, next: { value: number }): any {
@@ -26,7 +27,7 @@ function annotateSessionIndices (token: any, next: { value: number }): any {
 /** Coordinates ownership transfer after the destination has acknowledged attachment. */
 export class TabHandoff {
     constructor (
-        private app: { tabs: BaseTabComponent[], releaseTab: (tab: BaseTabComponent, id: string, restore?: () => Promise<void>) => void },
+        private app: { tabs: BaseTabComponent[], releaseTab: (tab: BaseTabComponent, id: string, restore?: () => Promise<boolean>) => void },
         private hostApp: HostAppService,
         private recovery: TabRecoveryService,
     ) { }
@@ -78,8 +79,21 @@ export class TabHandoff {
                 return false
             }
             handoffs.forEach(handoff => handoff.commit())
-            this.app.releaseTab(tab, id, () => Promise.all(sessionTabs.map((session, index) =>
-                session.restoreSessionHandoff(sessions[index].terminalState, handoffs[index].resume))).then(() => undefined))
+            this.app.releaseTab(tab, id, async () => {
+                const live = handoffs.map((handoff, index) => ({ handoff, session: sessionTabs[index], index }))
+                    .filter(item => item.handoff.isAlive())
+                const restored = await Promise.all(live.map(async ({ handoff, session, index }) => {
+                    try {
+                        await session.restoreSessionHandoff(sessions[index].terminalState, handoff.resume)
+                        return true
+                    } catch (error) {
+                        console.warn('Could not restore a returned terminal pane:', error)
+                        session.destroy()
+                        return false
+                    }
+                }))
+                return restored.some(Boolean)
+            })
             return true
         } catch (error) {
             handoffs.forEach(handoff => handoff.cancel())

@@ -55,7 +55,7 @@ export class TabDrag {
             return null
         }
         const window = BrowserWindow.fromWebContents(source)
-        if (!window || contains(window.getBounds(), position)) {
+        if (!window) {
             return null
         }
         const { workArea } = screen.getDisplayNearestPoint(position)
@@ -63,7 +63,7 @@ export class TabDrag {
             return null
         }
         const target = this.targetAt(position)
-        if (target) {
+        if (target && target.contents !== source) {
             return { targetId: target.contents.id, point: target.point }
         }
         if (!onlyTab) {

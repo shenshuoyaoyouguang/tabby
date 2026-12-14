@@ -304,6 +304,10 @@ export class Window {
         if (!this.window) {
             return
         }
+        if (this.closeRequested) {
+            this.closeRequested = false
+            this.send('host:window-close-cancelled')
+        }
         await this.show()
         this.window.moveTop()
     }

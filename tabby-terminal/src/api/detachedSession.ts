@@ -4,10 +4,11 @@ import { BaseSession } from '../session'
 
 export interface SessionHandoff {
     terminalState: string
+    isAlive: () => boolean
     attach: (port: MessagePort) => Promise<void>
     commit: () => void
     cancel: () => void
-    resume: () => Buffer[]
+    resume: () => { state: string, output: Buffer[] }
 }
 
 interface Child { pid: number, ppid: number, command: string }
@@ -25,6 +26,7 @@ export async function prepareHandoff (
     let committed = false
     let cancelled = false
     let returned = false
+    let returnedState = ''
     let resumed = false
     let ownerClosed = false
     let hasPort = false
@@ -79,6 +81,7 @@ export async function prepareHandoff (
     })
     return {
         terminalState,
+        isAlive: () => session.open,
         cancel,
         attach: async target => {
             if (cancelled || hasPort || !session.open) {
@@ -104,6 +107,9 @@ export async function prepareHandoff (
                         }
                     } else if (message.type === 'return' && committed) {
                         returned = true
+                        target.postMessage({ type: 'return-ready' })
+                    } else if (message.type === 'return-state' && committed && returned) {
+                        returnedState = typeof message.state === 'string' ? message.state : terminalState
                         target.postMessage({ type: 'returned' })
                     } else if (committed && !returned) {
                         switch (message.type) {
@@ -140,13 +146,13 @@ export async function prepareHandoff (
         },
         resume: () => {
             if (!returned || resumed) {
-                return []
+                return { state: returnedState || terminalState, output: [] }
             }
             resumed = true
-            const bufferedOutput = [...queue]
+            const output = [...queue]
             queuedBytes = 0
             cleanup()
-            return bufferedOutput
+            return { state: returnedState || terminalState, output }
         },
     }
 }
@@ -160,7 +166,8 @@ export class DetachedTerminalSession extends BaseSession {
     private supportsCWD = false
     private lastSize?: { columns: number, rows: number }
     private committed = false
-    private closeResolve?: () => void
+    private closeResolve?: (returned?: boolean) => void
+    private returnSnapshot?: () => Promise<string>
     private committedResolve!: () => void
     private committedAck = new Promise<void>(resolve => { this.committedResolve = resolve })
 
@@ -195,7 +202,10 @@ export class DetachedTerminalSession extends BaseSession {
                     void this.finish()
                     break
                 case 'returned':
-                    void this.finish()
+                    void this.finish(true)
+                    break
+                case 'return-ready':
+                    void this.sendReturnState()
                     break
             }
         }
@@ -240,15 +250,23 @@ export class DetachedTerminalSession extends BaseSession {
     getChildProcesses (): Promise<Child[]> { return this.request('getChildProcesses', []) }
     getWorkingDirectory (): Promise<string|null> { return this.request('getWorkingDirectory', null) }
 
-    private async finish (): Promise<void> {
+    private async finish (returned = false): Promise<void> {
         this.savedState.complete()
         this.port.close()
         for (const resolve of this.requests.values()) {
             resolve(null)
         }
         await super.destroy()
-        this.closeResolve?.()
+        this.closeResolve?.(returned)
         this.closeResolve = undefined
+    }
+
+    private async sendReturnState (): Promise<void> {
+        try {
+            this.port.postMessage({ type: 'return-state', state: await this.returnSnapshot?.() })
+        } catch {
+            this.port.postMessage({ type: 'return-state' })
+        }
     }
 
     async destroy (): Promise<void> {
@@ -262,7 +280,7 @@ export class DetachedTerminalSession extends BaseSession {
             await this.finish()
             return
         }
-        const closed = new Promise<void>(resolve => { this.closeResolve = resolve })
+        const closed = new Promise<void>(resolve => { this.closeResolve = () => resolve() })
         this.port.postMessage({ type: 'close' })
         const timeout = new Promise<void>(resolve => {
             const timer = setTimeout(resolve, 2000)
@@ -272,19 +290,23 @@ export class DetachedTerminalSession extends BaseSession {
         await this.finish()
     }
 
-    async returnToOwner (): Promise<void> {
+    async returnToOwner (snapshot?: () => Promise<string>): Promise<boolean> {
         if (!this.open) {
-            return
+            return false
         }
         if (!this.committed) {
             await Promise.race([this.committedAck, new Promise<void>(resolve => setTimeout(resolve, 2000))])
         }
         if (!this.committed) {
-            return this.destroy()
+            await this.destroy()
+            return false
         }
-        const returned = new Promise<void>(resolve => { this.closeResolve = resolve })
+        let acknowledged = false
+        const returned = new Promise<void>(resolve => { this.closeResolve = value => { acknowledged = !!value; resolve() } })
+        this.returnSnapshot = snapshot
         this.port.postMessage({ type: 'return' })
         await Promise.race([returned, new Promise<void>(resolve => setTimeout(resolve, 2000))])
         await this.finish()
+        return acknowledged
     }
 }

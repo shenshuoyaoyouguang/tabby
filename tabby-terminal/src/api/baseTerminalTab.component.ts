@@ -76,6 +76,8 @@ export class BaseTerminalTabComponent<P extends BaseTerminalProfile> extends Bas
 
     session: BaseSession|null = null
     @Input() sessionHandoffPort?: MessagePort
+    @Input() sessionHandoffId?: string
+    @Input() sessionHandoffSessionId?: string
     @Input() sessionHandoffCloseWindowOnFailure = true
     savedState?: any
     savedStateIsLive = false
@@ -445,7 +447,7 @@ export class BaseTerminalTabComponent<P extends BaseTerminalProfile> extends Bas
         }, () => this.destroy())
     }
 
-    async restoreSessionHandoff (state: string, resume?: () => Buffer[]): Promise<void> {
+    async restoreSessionHandoff (state: string, resume?: () => { state: string, output: Buffer[] }): Promise<void> {
         if (!this.session?.open || this.frontend) {
             throw new Error('Session cannot be restored to this window')
         }
@@ -457,9 +459,9 @@ export class BaseTerminalTabComponent<P extends BaseTerminalProfile> extends Bas
         this.frontend = frontend
         await frontend.attach(this.content.nativeElement, this.profile)
         frontend.configure(this.profile)
-        const queued = resume?.() ?? []
-        frontend.restoreState(state)
-        for (const data of queued) {
+        const returned = resume?.()
+        frontend.restoreState(returned?.state ?? state)
+        for (const data of returned?.output ?? []) {
             frontend.write(data.toString())
         }
         this.frontendIsReady = true
@@ -497,8 +499,17 @@ export class BaseTerminalTabComponent<P extends BaseTerminalProfile> extends Bas
     }
 
     async returnSessionToOwner (): Promise<void> {
-        if (this.session instanceof DetachedTerminalSession && this.session.open) {
-            await this.session.returnToOwner()
+        if (this.session instanceof DetachedTerminalSession) {
+            let returned = !this.session.open
+            if (this.session.open) {
+                const frontend = this.frontend
+                returned = await this.session.returnToOwner(frontend
+                    ? () => this.frontendWriteLock.then(() => frontend.saveStateForHandoff())
+                    : undefined)
+            }
+            if (returned && this.sessionHandoffId && this.sessionHandoffSessionId) {
+                this.hostApp.returnDetachedSession(this.sessionHandoffId, this.sessionHandoffSessionId)
+            }
         }
     }
 

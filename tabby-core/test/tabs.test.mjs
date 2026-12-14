@@ -40,7 +40,7 @@ const { CoreCommandProvider } = load('commands')
 async function fixture (main = false, detachedTab = undefined) {
     const config = { store: { appearance: {}, terminal: {}, recoverTabs: true }, ready$: rx.of(), enabledServices: x => x }
     const bootstrap = { isMainWindow: main, detachedTab }
-    const host = { windowFocused$: rx.NEVER, becameMainWindow$: new rx.Subject(), setTitle () {}, closed: 0, close () { this.closed++ } }
+    const host = { windowFocused$: rx.NEVER, becameMainWindow$: new rx.Subject(), windowCloseCancelled$: new rx.Subject(), setTitle () {}, closed: 0, close () { this.closed++ } }
     const injector = { get: () => config }
     class Pane extends BaseTabComponent {
         constructor (title) {
@@ -62,6 +62,8 @@ async function fixture (main = false, detachedTab = undefined) {
         detachedSessionWindowClosed$: new rx.Subject(),
         incomingDetachedTab$: new rx.Subject(),
         releaseDetachedTab () {},
+        rejectedHandoffs: [],
+        rejectDetachedTab (id) { this.rejectedHandoffs.push(id) },
         async acceptDetachedTab (id) { return { id } },
     }
     const app = new AppService(config, hostApp, host, recovery, { create }, null, null, bootstrap)
@@ -324,6 +326,28 @@ test('a pane added during the window close confirmation is not destroyed', async
     assert.equal(app.activeTab, owner)
 })
 
+test('a tab added while detached sessions return survives the confirmed close', async () => {
+    const { app, host, add } = await fixture()
+    const original = add('original')
+    let late
+    original.returnSessionToOwner = async () => {
+        await flush()
+        late = add('late')
+    }
+
+    await app.closeWindow()
+    assert.deepEqual(app.tabs, [late])
+    assert.equal(app.tabs.includes(original), false)
+    assert.equal(host.closed, 0)
+})
+
+test('showing a window whose close was deferred restores tab recovery', async () => {
+    const { app, host, recovery } = await fixture()
+    recovery.enabled = false
+    host.windowCloseCancelled$.next()
+    assert.equal(recovery.enabled, true)
+})
+
 test('undo retains split ratios through destruction and the next autosave before view initialization', async () => {
     const { app, split } = await fixture()
     const owner = await split('a', 'b')
@@ -511,7 +535,7 @@ test('handoff waits for the destination, blocks duplicate/close requests and ret
 
 test('tab handoff commits and releases the source only after target attach acknowledgement', async () => {
     const tab = { prepareSessionHandoff: async () => ({
-        terminalState: 'screen', attached: false, committed: false, cancelled: false,
+        terminalState: 'screen', isAlive: () => true, attached: false, committed: false, cancelled: false,
         async attach () { this.attached = true },
         commit () { assert.equal(this.attached, true); this.committed = true },
         cancel () { this.cancelled = true },
@@ -536,7 +560,7 @@ test('failed tab handoff cancels without releasing the source session', async ()
     let cancelled = false
     let committed = false
     const tab = { prepareSessionHandoff: async () => ({
-        terminalState: 'screen', async attach () {}, commit () { committed = true }, cancel () { cancelled = true },
+        terminalState: 'screen', isAlive: () => true, async attach () {}, commit () { committed = true }, cancel () { cancelled = true },
     }), restoreSessionHandoff: async () => { await Promise.resolve() } }
     const app = { tabs: [tab], released: false, releaseTab () { this.released = true } }
     const hostApp = { async openDetachedTab () { return false } }
@@ -553,7 +577,7 @@ test('split handoff preserves every pane and transfers a dedicated channel per l
     const tab = await split('left', 'right')
     const panes = tab.getAllTabs()
     const handoffs = panes.map(() => ({
-        terminalState: 'screen', attached: false, committed: false,
+        terminalState: 'screen', isAlive: () => true, attached: false, committed: false,
         async attach (port) { this.attached = !!port },
         commit () { this.committed = this.attached },
         cancel () {},
@@ -582,6 +606,34 @@ test('split handoff preserves every pane and transfers a dedicated channel per l
     channels.port2.close()
 })
 
+test('returning a split restores surviving sessions when another pane has exited', async () => {
+    const { app, split, hostApp } = await fixture()
+    const tab = await split('left', 'right')
+    const panes = tab.getAllTabs()
+    const alive = [false, true]
+    const restored = [0, 0]
+    panes.forEach((pane, index) => {
+        pane.prepareSessionHandoff = async () => ({
+            terminalState: `screen-${index}`, isAlive: () => alive[index],
+            async attach () {}, commit () {}, cancel () {}, resume: () => ({ state: `returned-${index}`, output: [] }),
+        })
+        pane.restoreSessionHandoff = async () => { restored[index]++ }
+    })
+    hostApp.openDetachedTab = async (_launch, attach) => {
+        const channel = new MessageChannel()
+        await attach(channel.port1)
+        channel.port1.close()
+        channel.port2.close()
+        return true
+    }
+    await app.tearOffTab(tab)
+    const [handoffId] = app.detachedOwners.keys()
+    hostApp.detachedSessionWindowClosed$.next(handoffId)
+    await flush()
+    assert.deepEqual(restored, [0, 1])
+    assert.deepEqual(app.tabs, [tab])
+})
+
 test('detached window opens a single selected tab with its original title and live port before initialization', async () => {
     const { app, recovery } = await fixture(true, {
         handoffId: 'transfer', terminalState: 'live screen',
@@ -598,4 +650,24 @@ test('detached window opens a single selected tab with its original title and li
     assert.equal(tab.savedState, 'live screen')
     assert.equal(tab.savedStateIsLive, true)
     assert.deepEqual(tab.sessionHandoffPort, { id: 'transfer' })
+})
+
+test('existing-window handoff failure policy reaches recovered split panes', async () => {
+    const { split } = await fixture()
+    const owner = await split('placeholder')
+    owner.sessionHandoffCloseWindowOnFailure = false
+    owner.sessionHandoffSessions = [{ id: 'pane-id', terminalState: 'screen', port: { id: 'port' } }]
+    await owner.recoverContainer(owner.root, {
+        orientation: 'h', ratios: [1], children: [{ type: 'pane', sessionHandoffIndex: 0 }],
+    })
+    assert.equal(owner.getAllTabs()[0].sessionHandoffCloseWindowOnFailure, false)
+    assert.equal(owner.getAllTabs()[0].sessionHandoffId, owner.sessionHandoffId)
+    assert.equal(owner.getAllTabs()[0].sessionHandoffSessionId, 'pane-id')
+})
+
+test('existing-window handoff is rejected when its recovery provider is unavailable', async () => {
+    const { hostApp } = await fixture()
+    hostApp.incomingDetachedTab$.next({ targetId: 42, handoffId: 'missing-provider', recoveryToken: { type: 'unknown' } })
+    await flush()
+    assert.deepEqual(hostApp.rejectedHandoffs, ['missing-provider'])
 })
