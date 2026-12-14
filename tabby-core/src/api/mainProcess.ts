@@ -1,6 +1,28 @@
 export const BOOTSTRAP_DATA = 'BOOTSTRAP_DATA'
 
-import type { DetachedTabLaunch } from './hostApp'
+export interface RecoveryToken {
+    [_: string]: any
+    type: string
+    tabIcon?: string|null
+    tabColor?: string|null
+    tabPinned?: boolean
+    tabCustomTitleVisible?: boolean
+}
+
+export interface TabDragPoint {
+    x: number
+    y: number
+}
+
+export interface DetachedTabLaunch {
+    handoffId: string
+    recoveryToken: RecoveryToken
+    terminalState: string
+    position?: TabDragPoint
+    targetId?: number
+    point?: TabDragPoint
+    sessions?: { id: string, terminalState: string }[]
+}
 
 export interface PluginInfo {
     name: string

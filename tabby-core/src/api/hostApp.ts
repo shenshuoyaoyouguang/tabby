@@ -1,31 +1,14 @@
 import { Observable, Subject } from 'rxjs'
 import { Injector } from '@angular/core'
 import { Logger, LogService } from '../services/log.service'
-import type { RecoveryToken } from './tabRecovery'
+import type { DetachedTabLaunch, TabDragPoint } from './mainProcess'
+export type { DetachedTabLaunch, TabDragPoint } from './mainProcess'
 
 export enum Platform {
     Linux = 'Linux',
     macOS = 'macOS',
     Windows = 'Windows',
     Web = 'Web',
-}
-
-/**
- * Provides interaction with the main process
- */
-export interface DetachedTabLaunch {
-    handoffId: string
-    recoveryToken: RecoveryToken
-    terminalState: string
-    position?: { x: number, y: number }
-    targetId?: number
-    point?: TabDragPoint
-    sessions?: { id: string, terminalState: string }[]
-}
-
-export interface TabDragPoint {
-    x: number
-    y: number
 }
 
 export interface TabDragDrop {
@@ -73,6 +56,7 @@ export function createSessionHandoffPort (port: MessagePort, id: string): Messag
     } as MessagePort
 }
 
+/** Provides interaction with the main process */
 export abstract class HostAppService {
     abstract get platform (): Platform
     abstract get configPlatform (): Platform
