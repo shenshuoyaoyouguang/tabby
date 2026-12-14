@@ -149,10 +149,10 @@ export async function prepareHandoff (
                 return { state: returnedState || terminalState, output: [] }
             }
             resumed = true
-            const output = [...queue]
+            const bufferedOutput = [...queue]
             queuedBytes = 0
             cleanup()
-            return { state: returnedState || terminalState, output }
+            return { state: returnedState || terminalState, output: bufferedOutput }
         },
     }
 }
