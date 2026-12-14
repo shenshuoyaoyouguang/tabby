@@ -1,10 +1,12 @@
 import { Injectable, NgZone, Injector } from '@angular/core'
-import { isWindowsBuild, WIN_BUILD_FLUENT_BG_SUPPORTED, HostAppService, Platform, CLIHandler } from 'tabby-core'
+import { isWindowsBuild, WIN_BUILD_FLUENT_BG_SUPPORTED, HostAppService, Platform, CLIHandler, DetachedTabLaunch, TabDragDrop } from 'tabby-core'
 import { ElectronService } from '../services/electron.service'
 
 
 @Injectable({ providedIn: 'root' })
 export class ElectronHostAppService extends HostAppService {
+    private pendingHandoffs = new Map<string, { resolve: (port: MessagePort) => void, reject: (error: Error) => void }>()
+    private sourceHandoffs = new Map<string, { accept: (port: MessagePort) => Promise<void>, reject: (error: Error) => void }>()
     get platform (): Platform {
         return this.configPlatform
     }
@@ -24,7 +26,35 @@ export class ElectronHostAppService extends HostAppService {
     ) {
         super(injector)
 
+        for (const channel of ['host:detached-session-port', 'host:tab-handoff-source']) {
+            electron.ipcRenderer.on(channel, (event, data: { handoffId: string }) => {
+                const port = (event as any).ports?.[0] as MessagePort|undefined
+                if (!port) {
+                    return
+                }
+                const source = this.sourceHandoffs.get(data.handoffId)
+                if (source) {
+                    source.accept(port).catch(error => source.reject(error))
+                    return
+                }
+                this.pendingHandoffs.get(data.handoffId)?.resolve(port)
+                this.pendingHandoffs.delete(data.handoffId)
+            })
+        }
+        electron.ipcRenderer.on('host:detached-session-window-closed', (_event, handoffId: string) => {
+            this.sourceHandoffs.get(handoffId)?.reject(new Error('Detached tab window was closed'))
+            this.zone.run(() => this.detachedSessionWindowClosed.next(handoffId))
+        })
+        electron.ipcRenderer.on('host:detached-session-failed', (_event, handoffId: string) => {
+            this.sourceHandoffs.get(handoffId)?.reject(new Error('Detached tab window closed before handoff completed'))
+            this.pendingHandoffs.get(handoffId)?.reject(new Error('Detached tab window closed before handoff completed'))
+            this.pendingHandoffs.delete(handoffId)
+        })
         electron.ipcRenderer.on('host:preferences-menu', () => this.zone.run(() => this.settingsUIRequest.next()))
+        electron.ipcRenderer.on('host:tab-drag-over', (_event, point) => this.zone.run(() => this.tabDragOver.next(point)))
+        electron.ipcRenderer.on('host:incoming-detached-tab', (_event, launch: DetachedTabLaunch) => {
+            this.zone.run(() => this.incomingDetachedTab.next(launch))
+        })
 
         electron.ipcRenderer.on('cli', (_$event, argv: any, cwd: string, secondInstance: boolean) => this.zone.run(async () => {
             const event = { argv, cwd, secondInstance }
@@ -56,6 +86,79 @@ export class ElectronHostAppService extends HostAppService {
 
     newWindow (): void {
         this.electron.ipcRenderer.send('app:new-window')
+    }
+
+    startTabDrag (rect: { x: number, y: number, width: number, height: number }, title: string, onlyTab: boolean): void {
+        this.electron.ipcRenderer.send('app:tab-drag-start', rect, title, onlyTab)
+    }
+
+    moveTabDrag (outside: boolean): void {
+        this.electron.ipcRenderer.send('app:tab-drag-move', outside)
+    }
+
+    endTabDrag (): void {
+        this.electron.ipcRenderer.send('app:tab-drag-end')
+    }
+
+    async dropTabDrag (position: { x: number, y: number }, onlyTab: boolean): Promise<TabDragDrop|null> {
+        return this.electron.ipcRenderer.invoke('app:tab-drag-drop', position, onlyTab)
+    }
+
+    async openDetachedTab (tab: DetachedTabLaunch, onPort: (port: MessagePort) => Promise<void>): Promise<boolean> {
+        let resolveAttached: () => void = () => undefined
+        let rejectAttached: (error: Error) => void = () => undefined
+        const attached = new Promise<void>((resolve, reject) => {
+            resolveAttached = resolve
+            rejectAttached = reject
+        })
+        this.sourceHandoffs.set(tab.handoffId, { accept: async port => {
+            try {
+                await onPort(port)
+                resolveAttached()
+            } catch (error) {
+                rejectAttached(error)
+                throw error
+            }
+        }, reject: rejectAttached })
+        const timeout = setTimeout(() => rejectAttached(new Error('Detached tab handoff timed out')), 30000)
+        try {
+            if (!await this.electron.ipcRenderer.invoke('app:open-detached-tab', tab)) {
+                return false
+            }
+            await attached
+            return true
+        } catch (error) {
+            this.electron.ipcRenderer.send('app:cancel-detached-tab', tab.handoffId)
+            throw error
+        } finally {
+            clearTimeout(timeout)
+            this.sourceHandoffs.delete(tab.handoffId)
+        }
+    }
+
+    releaseDetachedTab (handoffId: string): void {
+        this.electron.ipcRenderer.send('app:detached-session-closed', handoffId)
+    }
+
+    async acceptDetachedTab (handoffId: string): Promise<MessagePort> {
+        const port = this.handoffPortPromise(handoffId)
+        try {
+            if (!await this.electron.ipcRenderer.invoke('app:accept-detached-tab', handoffId)) {
+                throw new Error('Detached tab handoff is not available')
+            }
+            return await port
+        } catch (error) {
+            this.pendingHandoffs.delete(handoffId)
+            throw error
+        }
+    }
+
+    rejectDetachedTab (handoffId: string): void {
+        this.electron.ipcRenderer.send('app:reject-detached-tab', handoffId)
+    }
+
+    private handoffPortPromise (handoffId: string): Promise<MessagePort> {
+        return new Promise((resolve, reject) => this.pendingHandoffs.set(handoffId, { resolve, reject }))
     }
 
     async saveConfig (data: string): Promise<void> {

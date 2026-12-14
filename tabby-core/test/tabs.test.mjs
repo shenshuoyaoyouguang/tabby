@@ -2,11 +2,14 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { setImmediate as flush, setTimeout as delay } from 'node:timers/promises'
+import { MessageChannel } from 'node:worker_threads'
 import * as rx from 'rxjs'
 import ts from 'typescript'
 
 // Load the real tab classes together without bootstrapping Angular or the renderer.
 const storage = {}
+const renderer = Object.assign(new EventTarget(), { localStorage: storage })
+const document = {}
 const bindings = { CommandProvider: class {}, CommandLocation: {}, Platform: {}, TAB_COLORS: [] }
 const decorators = new Proxy({}, { get: () => () => () => {} })
 function load (file) {
@@ -16,22 +19,27 @@ function load (file) {
     })
     const resolve = name => name === 'rxjs' ? rx : name.startsWith('@angular/') ? decorators : bindings
     const exports = {}
-    new Function('exports', 'require', 'window', 'setInterval', outputText)(exports, resolve, { localStorage: storage }, () => {})
+    new Function('exports', 'require', 'window', 'setInterval', 'MouseEvent', 'document', outputText)(exports, resolve, renderer, () => {}, Event, document)
     Object.assign(bindings, exports)
     return exports
 }
 load('api/tabRecovery')
 load('components/base.component')
+load('api/hostApp')
 const { BaseTabComponent } = load('components/baseTab.component')
 const { SplitTabComponent, SplitTabRecoveryProvider } = load('components/splitTab.component')
 const { TabRecoveryService } = load('services/tabRecovery.service')
+const { TabHandoff } = load('services/tabHandoff')
+bindings.TabHandoff = TabHandoff
 const { AppService } = load('services/app.service')
+const { TabHeaderComponent } = load('components/tabHeader.component')
+const { tabDropIndex } = load('components/tabDropIndex')
 const { AppRootComponent } = load('components/appRoot.component')
 const { CoreCommandProvider } = load('commands')
 
-async function fixture (main = false) {
+async function fixture (main = false, detachedTab = undefined) {
     const config = { store: { appearance: {}, terminal: {}, recoverTabs: true }, ready$: rx.of(), enabledServices: x => x }
-    const bootstrap = { isMainWindow: main }
+    const bootstrap = { isMainWindow: main, detachedTab }
     const host = { windowFocused$: rx.NEVER, becameMainWindow$: new rx.Subject(), setTitle () {}, closed: 0, close () { this.closed++ } }
     const injector = { get: () => config }
     class Pane extends BaseTabComponent {
@@ -50,7 +58,13 @@ async function fixture (main = false) {
     const create = ({ type, inputs }) => Object.assign(type === SplitTabComponent
         ? new SplitTabComponent({ hotkey$: rx.NEVER }, { create }, recovery, app, injector)
         : new Pane(), inputs)
-    const app = new AppService(config, {}, host, recovery, { create }, null, null, bootstrap)
+    const hostApp = {
+        detachedSessionWindowClosed$: new rx.Subject(),
+        incomingDetachedTab$: new rx.Subject(),
+        releaseDetachedTab () {},
+        async acceptDetachedTab (id) { return { id } },
+    }
+    const app = new AppService(config, hostApp, host, recovery, { create }, null, null, bootstrap)
     const commands = new CoreCommandProvider({}, { getRecentProfiles: () => [] }, { instant: x => x }, app)
     async function run (tab, id) {
         const command = (await commands.provide({ tab })).find(x => x.id === `core:${id}`)
@@ -72,7 +86,7 @@ async function fixture (main = false) {
         return owner
     }
     await flush()
-    return { app, host, bootstrap, recovery, config, add, split, run }
+    return { app, host, hostApp, bootstrap, recovery, config, add, split, run }
 }
 
 test('pane commands respect refusal, pinned parents and undo, including the last pane', async () => {
@@ -269,7 +283,7 @@ test('dragging a pane to the tab bar positions the new wrapper and detaches old 
     const pinned = add('pinned', true), other = add('other')
     const source = await split('one', 'two')
     const [pane, remaining] = source.getAllTabs()
-    AppRootComponent.prototype.onTabsReordered.call({ app }, { item: { data: pane }, currentIndex: 0 })
+    AppRootComponent.prototype.onTabsReordered.call({ app }, { item: { data: pane }, currentIndex: 0, isPointerOverContainer: true })
     const target = pane.parent
     assert.deepEqual(app.tabs, [pinned, target, other, source])
     await target.ngAfterViewInit()
@@ -329,8 +343,259 @@ test('dragging the only pane reorders the original tab without closing or losing
     const owner = await split('one')
     owner.setCustomTitle('original')
     const [pane] = owner.getAllTabs()
-    AppRootComponent.prototype.onTabsReordered.call({ app }, { item: { data: pane }, currentIndex: 0 })
+    AppRootComponent.prototype.onTabsReordered.call({ app }, { item: { data: pane }, currentIndex: 0, isPointerOverContainer: true })
     assert.deepEqual(app.tabs, [owner, other])
     assert.equal(owner.customTitle, 'original')
     assert.equal(host.closed, 0)
+})
+
+test('incoming tabs use horizontal or vertical header midpoints and ignore points outside the bar', () => {
+    let vertical = false
+    const headers = [0, 1].map(i => ({
+        getBoundingClientRect: () => ({ left: i * 100, right: (i + 1) * 100, top: i * 40, bottom: (i + 1) * 40 }),
+    }))
+    document.querySelector = () => ({
+        getBoundingClientRect: () => ({ left: 0, top: 0, right: 400, bottom: 200 }),
+        closest: () => vertical,
+        querySelectorAll: () => headers,
+    })
+    assert.deepEqual([0, 50, 150, 350, 400].map(x => tabDropIndex(x, 0)), [0, 1, 2, 2, null])
+    vertical = true
+    assert.deepEqual([0, 20, 60, 150, 200].map(y => tabDropIndex(0, y)), [0, 1, 2, 2, null])
+    document.querySelector = () => null
+    assert.equal(tabDropIndex(0, 0), null)
+})
+
+test('a sustained tab drag previews its own terminal and requires a release 20px beyond the bar', async () => {
+    const { app, add } = await fixture()
+    const tab = add('one'), active = add('two')
+    const calls = []
+    app.handoff = {
+        canTearOffTab: () => true,
+        tearOffTab: async (...args) => { calls.push(args); return false },
+    }
+    const bar = { left: 20, top: 0, right: 800, bottom: 38 }
+    document.querySelector = () => ({ getBoundingClientRect: () => bar })
+    const preview = { style: {} }
+    const headerElement = {
+        closest: selector => selector === '.tab-bar' && { getBoundingClientRect: () => bar },
+        ownerDocument: { querySelector: () => preview },
+    }
+    const source = { getRootElement: () => headerElement, getPlaceholderElement: () => headerElement }
+    const rect = { x: 0, y: 38, width: 800, height: 600 }
+    const classes = new Set()
+    const body = { classList: { add: name => classes.add(name), remove: name => classes.delete(name) } }
+    tab.hostView = { rootNodes: [{
+        closest: () => body,
+        querySelector: selector => selector === '.xterm-screen' && { getBoundingClientRect: () => rect },
+    }] }
+    let previews = 0
+    let drop = position => ({ position })
+    const drops = []
+    const host = {
+        startTabDrag (bounds, title, onlyTab) {
+            assert.deepEqual(bounds, rect)
+            assert.equal(title, tab.title)
+            assert.equal(onlyTab, false)
+            assert.ok(classes.has('tab-drag-preview'))
+            previews++
+        },
+        moveTabDrag (outside) { assert.equal(preview.style.visibility, outside ? 'hidden' : '') },
+        endTabDrag () { previews-- },
+        async dropTabDrag (position, onlyTab) {
+            drops.push([position, onlyTab])
+            const result = drop(position)
+            previews--
+            return result
+        },
+    }
+    const header = new TabHeaderComponent(app, null, host, null, null, null, { pointerUp: new rx.Subject() })
+    header.tab = tab
+    async function drag (x, y, { cancel, held = 200, button = 0, index = 1 } = {}) {
+        header.onMouseDown({ button: 0, timeStamp: 100 })
+        header.onTabDragStart({ source, event: { type: 'mousemove', clientX: 60, clientY: 15, timeStamp: 100 + held } })
+        assert.equal(previews, held >= 200 ? 1 : 0)
+        renderer.dispatchEvent(Object.assign(new Event('mousemove'), { clientX: x, clientY: y }))
+        if (cancel) {
+            renderer.dispatchEvent(Object.assign(new Event(cancel), { key: 'Escape' }))
+        }
+        const event = { type: 'mouseup', button, screenX: x - 1000, screenY: y }
+        const ended = header.onTabDragEnd({ event, source, dropPoint: { x, y } })
+        AppRootComponent.prototype.onTabsReordered.call({ app }, {
+            event, item: { data: tab }, currentIndex: index, dropPoint: { x, y },
+            isPointerOverContainer: x >= bar.left && x < bar.right && y >= bar.top && y < bar.bottom,
+        })
+        await ended
+        assert.equal(previews, 0)
+        assert.equal(classes.size, 0)
+        assert.equal(app.activeTab, active)
+    }
+    await drag(790, 30) // Still on the toolbar past the last tab.
+    assert.deepEqual(app.tabs, [active, tab])
+    await drag(30, 57, { index: 0 })
+    await drag(100, 90, { button: 2, index: 0 })
+    for (const cancel of ['keydown', 'pointercancel', 'blur']) {
+        await drag(100, 90, { cancel, index: 0 })
+    }
+    assert.deepEqual(calls, [])
+    assert.deepEqual(app.tabs, [active, tab])
+    assert.deepEqual(drops, [])
+    drop = () => null
+    await drag(100, 58, { index: 0 })
+    drop = () => ({ targetId: 3, point: { x: 10, y: 10 } })
+    await drag(100, 58, { index: 0 })
+    drop = () => { throw new Error('Host unavailable') }
+    await drag(100, 58, { index: 0 })
+    assert.deepEqual(calls, [[tab, undefined, { targetId: 3, point: { x: 10, y: 10 } }]])
+    assert.deepEqual(app.tabs, [active, tab])
+    drop = () => ({ position: { x: -890, y: 68 } })
+    await drag(100, 58)
+    assert.deepEqual(drops.at(-1), [{ x: -900, y: 58 }, false])
+    assert.deepEqual(calls, [
+        [tab, undefined, { targetId: 3, point: { x: 10, y: 10 } }],
+        [tab, { x: -890, y: 68 }, undefined],
+    ])
+    await flush()
+    Object.assign(bar, { left: 0, right: 150, top: 38, bottom: 800 })
+    await drag(90, 600)
+    await drag(169, 600)
+    await drag(170, 600)
+    assert.equal(calls.length, 3)
+    await flush()
+    await drag(70, 100, { held: 199, index: 0 })
+    assert.deepEqual(app.tabs, [tab, active])
+    await drag(200, 100, { held: 199 })
+    assert.deepEqual(app.tabs, [tab, active])
+    assert.equal(calls.length, 3)
+    header.ngOnDestroy()
+})
+
+test('handoff waits for the destination, blocks duplicate/close requests and retains only the detached owner', async () => {
+    const { app, add, split, hostApp } = await fixture()
+    const other = add('other'), tab = await split('shell')
+    tab.setCustomTitle('deploy')
+    const releases = []
+    hostApp.releaseDetachedTab = id => releases.push(id)
+    let resolveReady
+    const ready = new Promise(resolve => { resolveReady = resolve })
+    let requests = 0
+    app.handoff = {
+        canTearOffTab: () => true,
+        async tearOffTab (owner) {
+            requests++
+            await ready
+            app.releaseTab(owner, 'transfer')
+            return true
+        },
+    }
+    const transfer = app.tearOffTab(tab)
+    assert.equal(await app.tearOffTab(tab), false)
+    await app.closeTab(tab)
+    assert.equal(await app.closeAllTabs(), false)
+    assert.equal(requests, 1)
+    assert.equal(app.activeTab, tab)
+    assert.deepEqual(app.tabs, [other, tab])
+    resolveReady()
+    assert.equal(await transfer, true)
+    assert.equal(app.activeTab, other)
+    assert.deepEqual(app.mruTabs, [other])
+    assert.equal(tab.customTitle, 'deploy')
+    assert.equal(tab.getAllTabs().length, 1)
+    assert.equal(await app.reopenLastTab(), null)
+    assert.deepEqual(releases, [])
+    hostApp.detachedSessionWindowClosed$.next('transfer')
+    hostApp.detachedSessionWindowClosed$.next('transfer')
+    assert.deepEqual(releases, ['transfer'])
+    assert.deepEqual(app.tabs, [other])
+})
+
+test('tab handoff commits and releases the source only after target attach acknowledgement', async () => {
+    const tab = { prepareSessionHandoff: async () => ({
+        terminalState: 'screen', attached: false, committed: false, cancelled: false,
+        async attach () { this.attached = true },
+        commit () { assert.equal(this.attached, true); this.committed = true },
+        cancel () { this.cancelled = true },
+    }), restoreSessionHandoff: async () => { await Promise.resolve() } }
+    const app = { tabs: [tab], released: null, releaseTab (item, id) { this.released = [item, id] } }
+    const hostApp = { async openDetachedTab (launch, attach) {
+        assert.equal(launch.terminalState, 'screen')
+        const channel = new MessageChannel()
+        await attach(channel.port1)
+        channel.port1.close()
+        channel.port2.close()
+        return true
+    } }
+    const recovery = { async getFullRecoveryToken () { return { type: 'terminal' } } }
+    const coordinator = new TabHandoff(app, hostApp, recovery)
+    assert.equal(await coordinator.tearOffTab(tab, { x: 10, y: 20 }), true)
+    assert.equal(app.released[0], tab)
+    assert.equal(app.released[1].startsWith('tab-'), true)
+})
+
+test('failed tab handoff cancels without releasing the source session', async () => {
+    let cancelled = false
+    let committed = false
+    const tab = { prepareSessionHandoff: async () => ({
+        terminalState: 'screen', async attach () {}, commit () { committed = true }, cancel () { cancelled = true },
+    }), restoreSessionHandoff: async () => { await Promise.resolve() } }
+    const app = { tabs: [tab], released: false, releaseTab () { this.released = true } }
+    const hostApp = { async openDetachedTab () { return false } }
+    const recovery = { async getFullRecoveryToken () { return { type: 'terminal' } } }
+    const coordinator = new TabHandoff(app, hostApp, recovery)
+    assert.equal(await coordinator.tearOffTab(tab), false)
+    assert.equal(cancelled, true)
+    assert.equal(committed, false)
+    assert.equal(app.released, false)
+})
+
+test('split handoff preserves every pane and transfers a dedicated channel per live session', async () => {
+    const { app, split } = await fixture()
+    const tab = await split('left', 'right')
+    const panes = tab.getAllTabs()
+    const handoffs = panes.map(() => ({
+        terminalState: 'screen', attached: false, committed: false,
+        async attach (port) { this.attached = !!port },
+        commit () { this.committed = this.attached },
+        cancel () {},
+    }))
+    panes.forEach((pane, index) => {
+        pane.prepareSessionHandoff = async () => handoffs[index]
+        pane.restoreSessionHandoff = async () => { await Promise.resolve() }
+    })
+    let channels
+    const coordinator = new TabHandoff({
+        tabs: app.tabs,
+        releaseTab () {},
+    }, {
+        async openDetachedTab (launch, attach) {
+            assert.equal(launch.sessions.length, 2)
+            assert.deepEqual(launch.recoveryToken.children.map(child => child.sessionHandoffIndex), [0, 1])
+            channels = new MessageChannel()
+            await attach(channels.port1)
+            return true
+        },
+    }, { async getFullRecoveryToken () { return { type: 'app:split-tab', children: [{ type: 'pane' }, { type: 'pane' }] } } })
+    assert.equal(coordinator.canTearOffTab(tab), true)
+    assert.equal(await coordinator.tearOffTab(tab), true)
+    assert.deepEqual(handoffs.map(item => [item.attached, item.committed]), [[true, true], [true, true]])
+    channels.port1.close()
+    channels.port2.close()
+})
+
+test('detached window opens a single selected tab with its original title and live port before initialization', async () => {
+    const { app, recovery } = await fixture(true, {
+        handoffId: 'transfer', terminalState: 'live screen',
+        recoveryToken: { type: 'pane', tabTitle: 'shell', tabCustomTitle: 'deploy', tabPinned: true },
+    })
+    assert.equal(recovery.enabled, false)
+    assert.equal(app.tabs.length, 1)
+    const owner = app.tabs[0]
+    const [tab] = owner.getAllTabs()
+    assert.equal(app.activeTab, owner)
+    assert.equal(tab.title, 'shell')
+    assert.equal(tab.displayTitle, 'deploy')
+    assert.equal(tab.pinned, true)
+    assert.equal(tab.savedState, 'live screen')
+    assert.equal(tab.savedStateIsLive, true)
+    assert.deepEqual(tab.sessionHandoffPort, { id: 'transfer' })
 })

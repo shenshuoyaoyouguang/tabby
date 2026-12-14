@@ -1,0 +1,135 @@
+import assert from 'node:assert/strict'
+import { describe, it } from 'node:test'
+import { MessageChannel } from 'node:worker_threads'
+import { BaseSession } from '../src/session.ts'
+import { DetachedTerminalSession, prepareHandoff } from '../src/api/detachedSession.ts'
+import { createSessionHandoffPort } from '../../tabby-core/src/api/hostApp.ts'
+
+const logger = console as any
+
+class TestSession extends BaseSession {
+    writes: Buffer[] = []
+    sizes: [number, number][] = []
+    constructor () { super(logger); this.open = true; this.releaseInitialDataBuffer() }
+    start (): Promise<void> { return Promise.resolve() }
+    resize (columns: number, rows: number): void { this.sizes.push([columns, rows]) }
+    write (data: Buffer): void { this.writes.push(data) }
+    kill (): void { void this.destroy() }
+    gracefullyKillProcess (): Promise<void> { return Promise.resolve() }
+    supportsWorkingDirectory (): boolean { return true }
+    getWorkingDirectory (): Promise<string|null> { return Promise.resolve('/tmp') }
+    getChildProcesses () { return Promise.resolve([{ pid: 42, ppid: 1, command: 'vim' }]) }
+    emit (data: string): void { this.emitOutput(Buffer.from(data)) }
+}
+
+describe('cross-window terminal handoff', () => {
+    it('keeps one live session, state and ordered I/O through attach and close', async () => {
+        const owner = new TestSession()
+        owner.emit('before snapshot')
+        let released = false
+        let closed = 0
+        const handoffPromise = prepareHandoff(owner, async () => {
+            await new Promise(resolve => setImmediate(resolve))
+            return 'live screen'
+        }, () => { released = true }, () => { closed++; void owner.destroy() })
+        owner.emit('during snapshot')
+        const handoff = await handoffPromise
+        const { port1, port2 } = new MessageChannel()
+        const view = new DetachedTerminalSession(logger, port2 as unknown as MessagePort)
+        const output: string[] = []
+        view.output$.subscribe(data => output.push(data))
+        const state = view.waitForState()
+
+        const attached = handoff.attach(port1 as unknown as MessagePort)
+        assert.equal(await state, 'live screen')
+        view.acknowledgeAttached()
+        await attached
+        assert.equal(released, false)
+        handoff.commit()
+        assert.equal(released, true)
+
+        owner.emit('after snapshot')
+        await new Promise(resolve => setImmediate(resolve))
+        assert.deepEqual(output, ['during snapshot', 'after snapshot'])
+
+        view.write(Buffer.from('typed input'))
+        await new Promise(resolve => setImmediate(resolve))
+        assert.deepEqual(owner.writes.map(x => x.toString()), ['typed input'])
+        view.resize(90, 30)
+        await new Promise(resolve => setImmediate(resolve))
+        assert.deepEqual(owner.sizes.at(-1), [90, 30])
+        assert.deepEqual(await view.getChildProcesses(), [{ pid: 42, ppid: 1, command: 'vim' }])
+        assert.equal(await view.getWorkingDirectory(), '/tmp')
+
+        await view.destroy()
+        assert.equal(closed, 1)
+        assert.equal(owner.open, false)
+    })
+
+    it('cancels before acknowledgement without disconnecting the source session', async () => {
+        const owner = new TestSession()
+        let released = false
+        const handoff = await prepareHandoff(owner, async () => 'live screen', () => { released = true }, () => { void owner.destroy() })
+        const { port1, port2 } = new MessageChannel()
+        const view = new DetachedTerminalSession(logger, port2 as unknown as MessagePort)
+        const state = view.waitForState()
+        const attached = handoff.attach(port1 as unknown as MessagePort)
+        await state
+        const failed = assert.rejects(attached, /Session handoff cancelled/)
+        view.kill()
+        await failed
+        assert.equal(owner.open, true)
+        assert.equal(released, false)
+        handoff.cancel()
+        await view.destroy()
+    })
+
+    it('returns the live owner session when the detached window closes', async () => {
+        const owner = new TestSession()
+        let released = false
+        const handoff = await prepareHandoff(owner, async () => 'live screen', () => { released = true }, () => { void owner.destroy() })
+        const { port1, port2 } = new MessageChannel()
+        const view = new DetachedTerminalSession(logger, port2 as unknown as MessagePort)
+        const state = view.waitForState()
+        const attached = handoff.attach(port1 as unknown as MessagePort)
+        await state
+        view.acknowledgeAttached()
+        await attached
+        handoff.commit()
+
+        await view.returnToOwner()
+        assert.equal(owner.open, true)
+        assert.equal(released, true)
+        owner.emit('returning output')
+        assert.deepEqual(handoff.resume().map(data => data.toString()), ['returning output'])
+    })
+
+    it('multiplexes every pane of a split tab over one window handoff', async () => {
+        const owners = [new TestSession(), new TestSession()]
+        const handoffs = await Promise.all(owners.map(owner => prepareHandoff(owner, async () => 'state', () => { owner.open = true }, () => { void owner.destroy() })))
+        const { port1, port2 } = new MessageChannel()
+        const views = ['left', 'right'].map(id => new DetachedTerminalSession(logger, createSessionHandoffPort(port2 as unknown as MessagePort, id)))
+        const states = views.map(view => view.waitForState())
+        const attachments = handoffs.map((handoff, index) => handoff.attach(createSessionHandoffPort(port1 as unknown as MessagePort, index === 0 ? 'left' : 'right')))
+        assert.deepEqual(await Promise.all(states), ['state', 'state'])
+        views.forEach(view => view.acknowledgeAttached())
+        await Promise.all(attachments)
+        handoffs.forEach(handoff => handoff.commit())
+
+        const outputs: string[][] = [[], []]
+        views.forEach((view, index) => view.output$.subscribe(value => outputs[index].push(value)))
+        owners[0].emit('one')
+        owners[1].emit('two')
+        await new Promise(resolve => setImmediate(resolve))
+        assert.deepEqual(outputs, [['one'], ['two']])
+
+        const writes: string[][] = [owners[0].writes.map(String), owners[1].writes.map(String)]
+        views[1].write(Buffer.from('right input'))
+        await new Promise(resolve => setImmediate(resolve))
+        assert.deepEqual(owners[0].writes.map(String), writes[0])
+        assert.deepEqual(owners[1].writes.map(String), ['right input'])
+        await Promise.all(views.map(view => view.destroy()))
+        port1.close()
+        port2.close()
+    })
+})

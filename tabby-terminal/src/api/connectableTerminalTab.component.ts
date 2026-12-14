@@ -49,6 +49,9 @@ export abstract class ConnectableTerminalTabComponent<P extends ConnectableTermi
     */
     protected onSessionDestroyed (): void {
         super.onSessionDestroyed()
+        if (this.sessionHandoffPort) {
+            return
+        }
 
         if (this.frontend) {
             this.frontend.resetTerminalModes()

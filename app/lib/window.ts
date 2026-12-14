@@ -16,6 +16,7 @@ import { isWindowsBuild } from './windows'
 
 export interface WindowOptions {
     hidden?: boolean
+    detachedTab?: { handoffId: string, recoveryToken: any, terminalState: string, position?: { x: number, y: number } }
 }
 
 type GlasstronWindow = BrowserWindow & {
@@ -39,11 +40,14 @@ export class Window {
     private windowConfig: ElectronConfig
     private windowBounds?: Rectangle
     private closing = false
+    private handoffCount = 0
+    private closeRequested = false
     private lastVibrancy: { enabled: boolean, type?: string } | null = null
     private disableVibrancyWhileDragging = false
     private touchBarControl: any
     private isFluentVibrancy = false
     private dockHidden = false
+    private detachedTab?: WindowOptions['detachedTab']
 
     get visible$ (): Observable<boolean> { return this.visible }
     get closed$ (): Observable<void> { return this.closed }
@@ -51,11 +55,12 @@ export class Window {
     // eslint-disable-next-line @typescript-eslint/explicit-module-boundary-types
     constructor (private application: Application, private configStore: any, _options?: WindowOptions) {
         const options = _options ?? {}
+        this.detachedTab = options.detachedTab
 
         this.windowConfig = new ElectronConfig({ name: 'window' })
         this.windowBounds = this.windowConfig.get('windowBoundaries')
 
-        const maximized = this.windowConfig.get('maximized')
+        const maximized = !options.detachedTab?.position && this.windowConfig.get('maximized')
         const bwOptions: BrowserWindowConstructorOptions = {
             width: 800,
             height: 600,
@@ -86,6 +91,13 @@ export class Window {
                 bwOptions.x = closestDisplay.bounds.width / 2 - bwOptions.width! / 2
                 bwOptions.y = closestDisplay.bounds.height / 2 - bwOptions.height! / 2
             }
+        }
+
+        if (options.detachedTab?.position) {
+            const position = options.detachedTab.position
+            const display = screen.getDisplayNearestPoint(position)
+            bwOptions.x = Math.max(display.bounds.x, Math.min(position.x - 40, display.bounds.x + display.bounds.width - bwOptions.width!))
+            bwOptions.y = Math.max(display.bounds.y, Math.min(position.y - 20, display.bounds.y + display.bounds.height - bwOptions.height!))
         }
 
         if (this.configStore.appearance?.frame === 'native') {
@@ -370,6 +382,13 @@ export class Window {
         this.window.on('unmaximize', () => this.send('host:window-unmaximized'))
 
         this.window.on('close', event => {
+            if (this.closing && this.handoffCount) {
+                event.preventDefault()
+                this.closeRequested = true
+                this.closing = false
+                this.window?.hide()
+                return
+            }
             if (!this.closing) {
                 event.preventDefault()
                 this.send('host:window-close-request')
@@ -417,6 +436,7 @@ export class Window {
                 executable: app.getPath('exe'),
                 windowID: this.window.id,
                 isMainWindow: this.isMainWindow,
+                detachedTab: this.detachedTab,
                 userPluginsPath: this.application.userPluginsPath,
             })
         })
@@ -528,6 +548,24 @@ export class Window {
                 this.window.flashFrame(true)
             }
         })
+    }
+
+    close (): void {
+        this.closing = true
+        this.window?.close()
+    }
+
+    acquireHandoff (): void {
+        this.handoffCount++
+    }
+
+    releaseHandoff (): void {
+        this.handoffCount = Math.max(0, this.handoffCount - 1)
+        if (!this.handoffCount && this.closeRequested) {
+            this.closeRequested = false
+            this.closing = true
+            this.window?.close()
+        }
     }
 
     on (event: string, listener: (...args: any[]) => void): void {

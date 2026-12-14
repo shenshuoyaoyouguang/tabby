@@ -203,6 +203,9 @@ export class SplitTabComponent extends BaseTabComponent implements AfterViewInit
 
     /** @hidden */
     _recoveredState: any
+    sessionHandoffPort?: MessagePort
+    savedState?: string
+    sessionHandoffSessions?: { id: string, terminalState: string, port: MessagePort }[]
 
     /** @hidden */
     _spanners: SplitSpannerInfo[] = []
@@ -1003,6 +1006,23 @@ export class SplitTabComponent extends BaseTabComponent implements AfterViewInit
                 const recovered = await this.tabRecovery.recoverTab(childState)
                 if (!recovered) {
                     continue
+                }
+                const handoff = this.sessionHandoffSessions?.[childState.sessionHandoffIndex]
+                if (handoff) {
+                    recovered.inputs = {
+                        ...recovered.inputs,
+                        sessionHandoffPort: handoff.port,
+                        savedState: handoff.terminalState,
+                        savedStateIsLive: true,
+                    }
+                } else if (this.sessionHandoffPort) {
+                    recovered.inputs = {
+                        ...recovered.inputs,
+                        sessionHandoffPort: this.sessionHandoffPort,
+                        savedState: this.savedState,
+                        savedStateIsLive: true,
+                    }
+                    this.sessionHandoffPort = undefined
                 }
                 const tab = this.tabsService.create(recovered)
                 root.children.push(tab)

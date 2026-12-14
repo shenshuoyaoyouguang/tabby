@@ -1,0 +1,127 @@
+import assert from 'node:assert/strict'
+import { EventEmitter } from 'node:events'
+import { readFileSync } from 'node:fs'
+import { test } from 'node:test'
+import { setImmediate as flush } from 'node:timers/promises'
+import { compileFunction } from 'node:vm'
+import ts from 'typescript'
+
+const source = readFileSync(new URL('../../app/lib/tabDrag.ts', import.meta.url), 'utf8')
+const { outputText } = ts.transpileModule(source, {
+    compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS },
+})
+
+function fixture () {
+    const ipcMain = new EventEmitter()
+    const app = new EventEmitter()
+    const previews: BrowserWindow[] = []
+    const cursor = { x: -760, y: 110 }
+    const screen = {
+        getDisplayNearestPoint: () => ({ workArea: { x: -1000, y: 0, width: 2000, height: 960 } }),
+        getAllDisplays: () => [{ scaleFactor: 1 }, { scaleFactor: 2 }],
+        getCursorScreenPoint: () => cursor,
+    }
+    const captures: unknown[] = []
+    const thumbnailSizes: unknown[] = []
+    const sent: unknown[] = []
+    const moves: unknown[] = []
+    const image = {
+        isEmpty: () => false,
+        resize (size) {
+            thumbnailSizes.push(size)
+            return { toDataURL: () => 'data:image/png;base64,AA==' }
+        },
+    }
+    function makeWindow (id: number, x: number) {
+        return {
+            webContents: Object.assign(new EventEmitter(), {
+                id,
+                isDestroyed: () => false,
+                getZoomFactor: () => 1.5,
+                capturePage: async rect => { captures.push(rect); return image },
+                send: (...args) => sent.push(args),
+            }),
+            isVisible: () => true,
+            isMinimized: () => false,
+            isMaximized: () => false,
+            setPosition: (...args) => moves.push(args),
+            getBounds: () => ({ x, y: 0, width: 600, height: 700 }),
+            getContentBounds: () => ({ x, y: 20 }),
+        }
+    }
+    const windows = [makeWindow(1, 0), makeWindow(2, -910)]
+    class BrowserWindow {
+        static fromWebContents (contents) { return windows.find(window => window.webContents === contents) }
+        visible = false
+        destroyed = false
+        ignoresMouse = false
+        constructor (public options) { previews.push(this) }
+        setIgnoreMouseEvents (ignore) { this.ignoresMouse = ignore }
+        async loadURL () { return true }
+        setPosition (...args) { moves.push(args) }
+        isDestroyed () { return this.destroyed }
+        isVisible () { return this.visible }
+        showInactive () { this.visible = true }
+        hide () { this.visible = false }
+        destroy () { this.destroyed = true }
+    }
+
+    const bindings: any = {}
+    compileFunction(outputText, ['exports', 'require'])(bindings, () => ({ BrowserWindow, ipcMain, screen, app }))
+    const controller = new bindings.TabDrag(() => windows)
+    const sender = windows[0].webContents
+    const emit = (event, ...args) => ipcMain.emit('app:tab-drag-' + event, { sender }, ...args)
+    const start = () => emit('start', { x: 10, y: 50, width: 800, height: 400 })
+    return { controller, sender, cursor, emit, start, previews, moves, captures, thumbnailSizes, sent, windows }
+}
+
+test('existing window receives CSS coordinates, including negative screen origin, frame and page zoom', () => {
+    const { controller, sender, cursor, windows } = fixture()
+    assert.deepEqual(controller.drop(sender, cursor, true), { targetId: 2, point: { x: 100, y: 60 } })
+    windows[1].isMinimized = () => true
+    assert.deepEqual(controller.drop(sender, cursor, false), { position: cursor })
+})
+
+test('source and invalid drops cancel, only-tab desktop drop repositions the original window', () => {
+    const { controller, sender, moves } = fixture()
+    for (const point of [{ x: 5, y: 500 }, { x: NaN, y: 0 }, { x: 900, y: 980 }]) {
+        assert.equal(controller.drop(sender, point, true), null)
+    }
+    assert.deepEqual(moves, [])
+    assert.equal(controller.drop(sender, { x: 800, y: 100 }, true), null)
+    assert.deepEqual(moves, [[760, 80]])
+})
+
+test('preview is non-interactive, scales the snapshot and clears hover on cancellation', async () => {
+    const { start, emit, captures, previews, sent, thumbnailSizes, moves } = fixture()
+    start()
+    emit('move', true)
+    await flush()
+    assert.deepEqual(captures, [{ x: 15, y: 75, width: 1200, height: 600 }])
+    assert.deepEqual(thumbnailSizes, [{ width: 480, quality: 'best' }])
+    const [preview] = previews
+    assert.equal(preview.options.focusable, false)
+    assert.ok(preview.ignoresMouse && preview.visible)
+    assert.deepEqual(moves[0], [-800, 90])
+    assert.deepEqual(sent[0], ['host:tab-drag-over', { x: 100, y: 60 }])
+    emit('move', false)
+    assert.equal(preview.visible, false)
+    assert.deepEqual(sent.at(-1), ['host:tab-drag-over', null])
+    emit('move', true)
+    emit('end')
+    assert.ok(preview.destroyed)
+    assert.deepEqual(sent.at(-1), ['host:tab-drag-over', null])
+})
+
+test('late captures and crashed renderers cannot leave a preview behind', async () => {
+    const { start, emit, sender, previews } = fixture()
+    start()
+    emit('end')
+    await flush()
+    assert.equal(previews.length, 0)
+    start()
+    await flush()
+    sender.emit('render-process-gone')
+    assert.ok(previews[0].destroyed)
+    assert.equal(sender.listenerCount('destroyed'), 0)
+})

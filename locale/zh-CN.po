@@ -1456,6 +1456,10 @@ msgstr "不透明度"
 msgid "Open DevTools"
 msgstr "开启开发者工具"
 
+#: tabby-core/src/commands.ts:188
+msgid "Open in separate window"
+msgstr "在独立窗口中打开"
+
 #: tabby-settings/src/hotkeys.ts:11
 msgid "Open Settings"
 msgstr "打开设置"
@@ -1799,6 +1803,10 @@ msgstr "要还原为继承的默认设置吗？"
 #: locale/tmp-html/tabby-terminal/src/components/terminalSettingsTab.component.html:159
 msgid "Restore terminal tabs on app start"
 msgstr "应用程序启动时恢复终端标签页"
+
+#: locale/tmp-html/tabby-settings/src/components/windowSettingsTab.component.html:186
+msgid "Return detached tabs to the main window when closing their window"
+msgstr "关闭独立窗口时将标签页移回主窗口"
 
 #: locale/tmp-html/tabby-ssh/src/components/sshProfileSettings.component.html:147
 msgid "Reuse session for multiple tabs"
@@ -2342,6 +2350,10 @@ msgstr "尝试已保存的密码"
 #: tabby-core/src/hotkeys.ts:68
 msgid "Turn current tab's panes into separate tabs"
 msgstr "将当前标签页的窗格拆成独立标签页"
+
+#: locale/tmp-html/tabby-settings/src/components/windowSettingsTab.component.html:187
+msgid "Turn off to disconnect the sessions instead"
+msgstr "关闭此选项后，关闭独立窗口会断开会话"
 
 #: tabby-core/src/services/profiles.service.ts:418
 #: tabby-settings/src/components/profilesSettingsTab.component.ts:10

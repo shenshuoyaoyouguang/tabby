@@ -1,5 +1,7 @@
 export const BOOTSTRAP_DATA = 'BOOTSTRAP_DATA'
 
+import type { DetachedTabLaunch } from './hostApp'
+
 export interface PluginInfo {
     name: string
     description: string
@@ -19,6 +21,7 @@ export interface BootstrapData {
     executable: string
     isMainWindow: boolean
     windowID: number
+    detachedTab?: DetachedTabLaunch
     installedPlugins: PluginInfo[]
     userPluginsPath: string
 }

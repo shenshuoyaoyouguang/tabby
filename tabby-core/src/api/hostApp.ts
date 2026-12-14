@@ -1,6 +1,7 @@
 import { Observable, Subject } from 'rxjs'
 import { Injector } from '@angular/core'
 import { Logger, LogService } from '../services/log.service'
+import type { RecoveryToken } from './tabRecovery'
 
 export enum Platform {
     Linux = 'Linux',
@@ -12,12 +13,62 @@ export enum Platform {
 /**
  * Provides interaction with the main process
  */
+export interface DetachedTabLaunch {
+    handoffId: string
+    recoveryToken: RecoveryToken
+    terminalState: string
+    position?: { x: number, y: number }
+    targetId?: number
+    point?: TabDragPoint
+    sessions?: { id: string, terminalState: string }[]
+}
+
+export interface TabDragPoint {
+    x: number
+    y: number
+}
+
+export interface TabDragDrop {
+    targetId?: number
+    point?: TabDragPoint
+    position?: TabDragPoint
+}
+
+export function createSessionHandoffPort (port: MessagePort, id: string): MessagePort {
+    let onmessage: ((event: MessageEvent) => void)|null = null
+    let onmessageerror: ((event: MessageEvent) => void)|null = null
+    const message = (event: MessageEvent) => {
+        if (event.data?.sessionId === id) {
+            onmessage?.({ ...event, data: event.data.message })
+        }
+    }
+    const messageError = (event: MessageEvent) => onmessageerror?.(event)
+    port.addEventListener('message', message)
+    port.addEventListener('messageerror', messageError)
+    port.start()
+    return {
+        postMessage: (data: unknown, transfer?: Transferable[]) => port.postMessage({ sessionId: id, message: data }, transfer ?? []),
+        close: () => {
+            port.removeEventListener('message', message)
+            port.removeEventListener('messageerror', messageError)
+        },
+        start: () => undefined,
+        get onmessage () { return onmessage as any },
+        set onmessage (handler: any) { onmessage = handler },
+        get onmessageerror () { return onmessageerror as any },
+        set onmessageerror (handler: any) { onmessageerror = handler },
+    } as MessagePort
+}
+
 export abstract class HostAppService {
     abstract get platform (): Platform
     abstract get configPlatform (): Platform
 
     protected settingsUIRequest = new Subject<void>()
     protected configChangeBroadcast = new Subject<void>()
+    protected detachedSessionWindowClosed = new Subject<string>()
+    protected tabDragOver = new Subject<TabDragPoint|null>()
+    protected incomingDetachedTab = new Subject<DetachedTabLaunch>()
     protected logger: Logger
 
     /**
@@ -29,6 +80,9 @@ export abstract class HostAppService {
      * Fired when another window modified the config file
      */
     get configChangeBroadcast$ (): Observable<void> { return this.configChangeBroadcast }
+    get detachedSessionWindowClosed$ (): Observable<string> { return this.detachedSessionWindowClosed }
+    get tabDragOver$ (): Observable<TabDragPoint|null> { return this.tabDragOver }
+    get incomingDetachedTab$ (): Observable<DetachedTabLaunch> { return this.incomingDetachedTab }
 
     constructor (
         injector: Injector,
@@ -37,6 +91,28 @@ export abstract class HostAppService {
     }
 
     abstract newWindow (): void
+
+    // eslint-disable-next-line @typescript-eslint/no-empty-function
+    async openDetachedTab (_tab: DetachedTabLaunch, _onPort: (port: MessagePort) => Promise<void>): Promise<boolean> { return false }
+
+    async acceptDetachedTab (_handoffId: string): Promise<MessagePort> { throw new Error('Detached tabs are not supported') }
+
+    // eslint-disable-next-line @typescript-eslint/no-empty-function
+    rejectDetachedTab (_handoffId: string): void { }
+
+    // eslint-disable-next-line @typescript-eslint/no-empty-function
+    startTabDrag (_rect: { x: number, y: number, width: number, height: number }, _title: string, _onlyTab: boolean): void { }
+
+    // eslint-disable-next-line @typescript-eslint/no-empty-function
+    moveTabDrag (_outside: boolean): void { }
+
+    // eslint-disable-next-line @typescript-eslint/no-empty-function
+    endTabDrag (): void { }
+
+    async dropTabDrag (_position: TabDragPoint, _onlyTab: boolean): Promise<TabDragDrop|null> { return null }
+
+    // eslint-disable-next-line @typescript-eslint/no-empty-function
+    releaseDetachedTab (_handoffId: string): void { }
 
     // eslint-disable-next-line @typescript-eslint/no-empty-function
     emitReady (): void { }

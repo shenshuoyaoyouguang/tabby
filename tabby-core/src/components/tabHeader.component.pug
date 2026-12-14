@@ -24,8 +24,8 @@ profile-icon(
     cdkDrag,
     cdkDragRootElement='tab-header',
     [cdkDragData]='tab',
-    (cdkDragStarted)='onTabDragStart(tab)',
-    (cdkDragEnded)='onTabDragEnd()',
+    (cdkDragStarted)='onTabDragStart($event)',
+    (cdkDragEnded)='onTabDragEnd($event)',
 ) {{tab.customTitle || tab.title}}
 
 .buttons

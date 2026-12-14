@@ -1,4 +1,4 @@
-import { app, ipcMain, Menu, Tray, shell, screen, globalShortcut, MenuItemConstructorOptions, WebContents } from 'electron'
+import { app, ipcMain, Menu, Tray, shell, screen, globalShortcut, MenuItemConstructorOptions, WebContents, MessageChannelMain } from 'electron'
 import promiseIpc from 'electron-promise-ipc'
 import * as remote from '@electron/remote/main'
 import { spawnSync } from 'child_process'
@@ -12,11 +12,24 @@ import { Window, WindowOptions } from './window'
 import { pluginManager } from './pluginManager'
 import { PTYManager } from './pty'
 import { logMainError } from './errors'
+import { TabDrag } from './tabDrag'
+
+interface TabHandoff {
+    source: Window
+    destination: Window|null
+    acceptingContents?: WebContents
+    sourceContents: WebContents
+    accepted: boolean
+    ownedDestination: boolean
+}
 
 export class Application {
     private tray?: Tray
     private ptyManager = new PTYManager()
     private windows: Window[] = []
+    private tabDrag: TabDrag
+    private tabHandoffs = new Map<string, TabHandoff>()
+    private pendingTabHandoffs = new Set<string>()
     private cachedPlasmaVersion?: [number, number] | null
     private globalHotkey$ = new Subject<void>()
     private quitRequested = false
@@ -26,6 +39,13 @@ export class Application {
     constructor (private configStore: any) {
         remote.initialize()
         this.ptyManager.init(this)
+        this.tabDrag = new TabDrag(() => this.windows)
+
+        ipcMain.handle('app:tab-drag-drop', (event, _position, onlyTab) => {
+            const result = this.tabDrag.drop(event.sender, screen.getCursorScreenPoint(), onlyTab)
+            this.tabDrag.endDrag(event.sender)
+            return result
+        })
 
         app.on('child-process-gone', (_event, details) => {
             if (details.type === 'GPU' && details.reason !== 'clean-exit') {
@@ -33,6 +53,11 @@ export class Application {
             }
         })
 
+        ipcMain.handle('app:open-detached-tab', async (event, data) => this.openDetachedTab(event.sender, data))
+        ipcMain.handle('app:accept-detached-tab', async (event, handoffId: string) => this.acceptDetachedTab(event.sender, handoffId))
+        ipcMain.on('app:reject-detached-tab', (event, handoffId: string) => this.rejectDetachedTab(event.sender, handoffId))
+        ipcMain.on('app:detached-session-closed', (event, handoffId: string) => this.releaseTabHandoff(event.sender, handoffId))
+        ipcMain.on('app:cancel-detached-tab', (event, handoffId: string) => this.cancelTabHandoff(event.sender, handoffId))
         ipcMain.handle('app:save-config', async (event, config) => {
             await saveConfig(config)
             this.broadcastExcept('host:config-change', event.sender, config)
@@ -120,6 +145,121 @@ export class Application {
         screen.on('display-removed', () => this.broadcast('host:displays-changed'))
     }
 
+    private async openDetachedTab (sourceContents: WebContents, data: any): Promise<boolean> {
+        if (
+            !data || typeof data.handoffId !== 'string' || data.handoffId.length > 128 ||
+            !data.recoveryToken || typeof data.recoveryToken.type !== 'string' ||
+            typeof data.terminalState !== 'string' || this.tabHandoffs.has(data.handoffId) || this.pendingTabHandoffs.has(data.handoffId)
+        ) {
+            return false
+        }
+        const source = this.windows.find(window => window.webContents === sourceContents)
+        if (!source) {
+            return false
+        }
+        const requestedTarget = data.targetId === undefined ? null : this.windows.find(window => window.webContents.id === data.targetId)
+        if (data.targetId !== undefined && (!requestedTarget || requestedTarget === source || !data.point ||
+            !Number.isFinite(data.point.x) || !Number.isFinite(data.point.y))) {
+            return false
+        }
+        this.pendingTabHandoffs.add(data.handoffId)
+        const handoff: TabHandoff = { source, destination: requestedTarget ?? null, sourceContents, accepted: false, ownedDestination: !requestedTarget }
+        this.tabHandoffs.set(data.handoffId, handoff)
+        try {
+            const ready = requestedTarget ? Promise.resolve(requestedTarget) : this.newWindow({ detachedTab: data })
+            const destination = requestedTarget ?? this.windows[this.windows.length - 1]!
+            handoff.destination = destination
+            destination.closed$.subscribe(() => {
+                if (handoff.accepted) {
+                    sourceContents.send('host:detached-session-window-closed', data.handoffId)
+                } else {
+                    sourceContents.send('host:detached-session-failed', data.handoffId)
+                    this.releaseTabHandoff(sourceContents, data.handoffId)
+                }
+                if (handoff.accepted) {
+                    this.releaseTabHandoff(sourceContents, data.handoffId)
+                }
+            })
+            await ready
+            if (requestedTarget) {
+                destination.webContents.send('host:incoming-detached-tab', data)
+            } else if (handoff.acceptingContents) {
+                this.deliverTabHandoff(data.handoffId, handoff)
+            }
+            return true
+        } catch (error) {
+            this.tabHandoffs.delete(data.handoffId)
+            console.error('Could not create detached tab window:', error)
+            return false
+        } finally {
+            this.pendingTabHandoffs.delete(data.handoffId)
+        }
+    }
+
+    private acceptDetachedTab (destinationContents: WebContents, handoffId: string): boolean {
+        const handoff = this.tabHandoffs.get(handoffId)
+        if (!handoff) {
+            return false
+        }
+        if (handoff.destination && handoff.destination.webContents !== destinationContents) {
+            return false
+        }
+        if (handoff.acceptingContents) {
+            return false
+        }
+        if (handoff.accepted) {
+            return false
+        }
+        handoff.acceptingContents = destinationContents
+        if (handoff.destination) {
+            this.deliverTabHandoff(handoffId, handoff)
+        }
+        return true
+    }
+
+    private rejectDetachedTab (destinationContents: WebContents, handoffId: string): void {
+        const handoff = this.tabHandoffs.get(handoffId)
+        if (!handoff || handoff.destination?.webContents !== destinationContents) {
+            return
+        }
+        handoff.sourceContents.send('host:detached-session-failed', handoffId)
+        if (handoff.ownedDestination) {
+            handoff.destination.close()
+        }
+        this.releaseTabHandoff(handoff.sourceContents, handoffId)
+    }
+
+    private deliverTabHandoff (handoffId: string, handoff: TabHandoff): void {
+        const destinationContents = handoff.acceptingContents!
+        const { port1, port2 } = new MessageChannelMain()
+        handoff.source.acquireHandoff()
+        handoff.accepted = true
+        handoff.sourceContents.postMessage('host:tab-handoff-source', { handoffId }, [port1])
+        destinationContents.postMessage('host:detached-session-port', { handoffId }, [port2])
+    }
+
+    private cancelTabHandoff (sourceContents: WebContents, handoffId: string): void {
+        const handoff = this.tabHandoffs.get(handoffId)
+        if (!handoff || handoff.sourceContents !== sourceContents) {
+            return
+        }
+        if (handoff.ownedDestination) {
+            handoff.destination?.close()
+        }
+        this.releaseTabHandoff(sourceContents, handoffId)
+    }
+
+    private releaseTabHandoff (sourceContents: WebContents, handoffId: string): void {
+        const handoff = this.tabHandoffs.get(handoffId)
+        if (!handoff || handoff.sourceContents !== sourceContents) {
+            return
+        }
+        this.tabHandoffs.delete(handoffId)
+        if (handoff.accepted) {
+            handoff.source.releaseHandoff()
+        }
+    }
+
     async newWindow (options?: WindowOptions): Promise<Window> {
         const window = new Window(this, this.configStore, options)
         this.windows.push(window)
@@ -143,7 +283,25 @@ export class Application {
         if (process.platform === 'darwin') {
             this.setupMenu()
         }
-        await window.ready
+        if (options?.detachedTab) {
+            try {
+                await new Promise<void>((resolve, reject) => {
+                    const timeout = setTimeout(() => reject(new Error('Detached tab window startup timed out')), 30000)
+                    window.ready.then(() => {
+                        clearTimeout(timeout)
+                        resolve()
+                    }, error => {
+                        clearTimeout(timeout)
+                        reject(error)
+                    })
+                })
+            } catch (error) {
+                window.close()
+                throw error
+            }
+        } else {
+            await window.ready
+        }
         return window
     }
 

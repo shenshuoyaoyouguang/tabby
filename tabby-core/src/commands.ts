@@ -182,6 +182,16 @@ export class CoreCommandProvider extends CommandProvider {
                     hotkey: 'duplicate-tab',
                     run: async () => this.app.duplicateTab(tab),
                 })
+                if (this.hostApp.platform !== Platform.Web && this.app.canTearOffTab(tab)) {
+                    commands.push({
+                        id: 'core:tear-off-tab',
+                        label: this.translate.instant('Open in separate window'),
+                        locations: [CommandLocation.TabHeaderMenu],
+                        group: 'core:common',
+                        weight: -1.55,
+                        run: async () => this.app.tearOffTab(tab),
+                    })
+                }
                 commands.push({
                     id: 'core:pin-tab',
                     label: this.translate.instant('Pin tab'),
