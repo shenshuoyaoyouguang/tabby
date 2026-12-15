@@ -1,6 +1,6 @@
 import { Injectable, Inject } from '@angular/core'
 import { NgbModal } from '@ng-bootstrap/ng-bootstrap'
-import { Observable, Subject, BehaviorSubject, AsyncSubject, takeUntil, debounceTime } from 'rxjs'
+import { Observable, Subject, BehaviorSubject, AsyncSubject, Subscription, takeUntil, debounceTime } from 'rxjs'
 
 import { BaseTabComponent } from '../components/baseTab.component'
 import { SplitTabComponent } from '../components/splitTab.component'
@@ -57,12 +57,13 @@ export class AppService {
     get mruTabs (): BaseTabComponent[] { return this._mruTabs }
 
     private _activeTab: BaseTabComponent | null = null
-    private closedTabsStack: { token: RecoveryToken, pane: boolean }[] = []
+    private closedTabsStack: { token: RecoveryToken, pane: boolean, reopening?: boolean }[] = []
     private closingTabs = new Set<BaseTabComponent>()
+    private tabSubscriptions = new Map<BaseTabComponent, Subscription>()
     private movingTabs = new Set<BaseTabComponent>()
     private closingWindow = false
     private removingFailedHandoff = false
-    private readonly detachedOwners = new Map<string, { tab: BaseTabComponent, index: number, restore?: () => Promise<boolean> }>()
+    private readonly detachedOwners = new Map<string, { tab: BaseTabComponent, index: number, restore?: () => Promise<boolean>, destroyed: Subscription }>()
     private readonly handoff = new TabHandoff(this, this.hostApp, this.tabRecovery)
     readonly consumedTabDrops = new WeakSet<Event>()
 
@@ -189,6 +190,7 @@ export class AppService {
                 } else {
                     this.addTabRaw(tab, detached.index)
                 }
+                detached.destroyed.unsubscribe()
                 return
             }
         } catch (error) {
@@ -268,37 +270,36 @@ export class AppService {
         }
         this.tabs.splice(this.clampTabIndexToBounds(tab, index ?? this.tabs.length), 0, tab)
 
-        this.selectTab(tab)
-        this.tabsChanged.next()
-        this.tabOpened.next(tab)
+        const subscriptions = new Subscription()
+        this.tabSubscriptions.set(tab, subscriptions)
+        subscriptions.add(tab.recoveryStateChangedHint$.subscribe(() => this.recoveryStateChangedHint.next()))
 
-        tab.recoveryStateChangedHint$.subscribe(() => this.recoveryStateChangedHint.next())
-
-        tab.titleChange$.subscribe(title => {
+        subscriptions.add(tab.titleChange$.subscribe(title => {
             if (tab === this._activeTab) {
                 this.hostWindow.setTitle(title)
             }
-        })
+        }))
 
-        tab.destroyed$.subscribe(() => {
-            if (!this.tabs.includes(tab)) {
-                return
-            }
+        subscriptions.add(tab.destroyed$.subscribe(() => {
             this.removeTab(tab)
             this.tabRemoved.next(tab)
             this.tabClosed.next(tab)
-        })
+        }))
 
         if (tab instanceof SplitTabComponent) {
-            tab.tabAdded$.subscribe(() => this.emitTabsChanged())
-            tab.tabRemoved$.subscribe(() => this.emitTabsChanged())
-            tab.tabAdopted$.subscribe(t => {
+            subscriptions.add(tab.tabAdded$.subscribe(() => this.emitTabsChanged()))
+            subscriptions.add(tab.tabRemoved$.subscribe(() => this.emitTabsChanged()))
+            subscriptions.add(tab.tabAdopted$.subscribe(t => {
                 if (this.tabs.includes(t)) {
                     this.removeTab(t)
                     this.tabRemoved.next(t)
                 }
-            })
+            }))
         }
+
+        this.selectTab(tab)
+        this.tabsChanged.next()
+        this.tabOpened.next(tab)
     }
 
     canTearOffTab (tab: BaseTabComponent): boolean {
@@ -325,11 +326,11 @@ export class AppService {
 
     /** Remove the view without closing the live session backing the new window. */
     releaseTab (tab: BaseTabComponent, handoffId: string, restore?: () => Promise<boolean>): void {
-        this.detachedOwners.set(handoffId, { tab, index: this.tabs.indexOf(tab), restore })
-        tab.destroyed$.subscribe(() => {
+        const destroyed = tab.destroyed$.subscribe(() => {
             this.detachedOwners.delete(handoffId)
             this.hostApp.releaseDetachedTab(handoffId)
         })
+        this.detachedOwners.set(handoffId, { tab, index: this.tabs.indexOf(tab), restore, destroyed })
         this.removeTab(tab)
         this.tabRemoved.next(tab)
     }
@@ -339,6 +340,8 @@ export class AppService {
         if (index === -1) {
             return
         }
+        this.tabSubscriptions.get(tab)?.unsubscribe()
+        this.tabSubscriptions.delete(tab)
         this.tabs = this.tabs.filter(t => t !== tab)
         this._mruTabs = this._mruTabs.filter(t => t !== tab)
         if (tab === this._activeTab) {
@@ -381,21 +384,37 @@ export class AppService {
     }
 
     async reopenLastTab (): Promise<BaseTabComponent|null> {
-        const entry = this.closedTabsStack.pop()
+        const entry = [...this.closedTabsStack].reverse().find(item => !item.reopening)
         if (!entry) {
             return null
         }
-        const recovered = await this.tabRecovery.recoverTab(entry.token)
-        if (!recovered) {
-            return null
+        entry.reopening = true
+        try {
+            const recovered = await this.tabRecovery.recoverTab(entry.token)
+            if (!recovered) {
+                return null
+            }
+            let tab = this.tabsService.create(recovered)
+            const index = this.activeTab ? this.tabs.indexOf(this.activeTab) + 1 : null
+            if (entry.pane) {
+                tab = this.wrapAndAddTab(tab, index)
+            } else {
+                this.addTabRaw(tab, index)
+            }
+            this.closedTabsStack = this.closedTabsStack.filter(item => item !== entry)
+            return tab
+        } finally {
+            entry.reopening = false
+            this.trimClosedTabs()
         }
-        const tab = this.tabsService.create(recovered)
-        const index = this.activeTab ? this.tabs.indexOf(this.activeTab) + 1 : null
-        if (entry.pane) {
-            return this.wrapAndAddTab(tab, index)
+    }
+
+    private trimClosedTabs (): void {
+        // 正在恢复的条目暂不占用五个历史位置，失败后按原来的关闭顺序重新计入。
+        const available = this.closedTabsStack.filter(entry => !entry.reopening)
+        if (available.length > 5) {
+            this.closedTabsStack.splice(this.closedTabsStack.indexOf(available[0]), 1)
         }
-        this.addTabRaw(tab, index)
-        return tab
     }
 
     selectTab (tab: BaseTabComponent|null): void {
@@ -672,7 +691,8 @@ export class AppService {
             if ((checkCanClose && !await target.canClose()) || !stillOpen()) {
                 return null
             }
-            const token = await this.tabRecovery.getFullRecoveryToken(target, { includeState: true })
+            const options = { includeState: true, forUndo: !restart }
+            const token = await this.tabRecovery.getFullRecoveryToken(target, options)
             if (restart) {
                 const recovered = token && await this.tabRecovery.recoverTab(token)
                 if (!recovered || !stillOpen()) {
@@ -688,7 +708,7 @@ export class AppService {
             }
             if (token) {
                 this.closedTabsStack.push({ token, pane: target !== owner })
-                this.closedTabsStack = this.closedTabsStack.slice(-5)
+                this.trimClosedTabs()
             }
             target.destroy()
             return null

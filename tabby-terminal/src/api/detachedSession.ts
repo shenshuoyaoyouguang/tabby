@@ -1,15 +1,9 @@
 import { firstValueFrom, ReplaySubject } from 'rxjs'
-import { Logger } from 'tabby-core'
+import type { Logger } from 'tabby-core'
+import type { SessionHandoff } from 'tabby-core/typings/api/hostApp'
 import { BaseSession } from '../session'
 
-export interface SessionHandoff {
-    terminalState: string
-    isAlive: () => boolean
-    attach: (port: MessagePort) => Promise<void>
-    commit: () => void
-    cancel: () => void
-    resume: () => { state: string, output: Buffer[] }
-}
+export type { SessionHandoff }
 
 interface Child { pid: number, ppid: number, command: string }
 interface OwnerSession extends BaseSession { getChildProcesses?: () => Promise<Child[]>, getID?: () => string|null }
@@ -29,7 +23,6 @@ export async function prepareHandoff (
     let returnedState = ''
     let resumed = false
     let ownerClosed = false
-    let hasPort = false
     let cleanup: () => void = () => undefined
     let cancel: () => void = () => undefined
     const queue: Buffer[] = []
@@ -68,6 +61,7 @@ export async function prepareHandoff (
         if (!committed && !cancelled) {
             cancelled = true
             fail?.(new Error('Session handoff cancelled'))
+            port?.postMessage({ type: 'closed' })
             cleanup()
         }
     }
@@ -81,15 +75,14 @@ export async function prepareHandoff (
     })
     return {
         terminalState,
-        isAlive: () => session.open,
+        isAlive: () => session.open && !cancelled,
         cancel,
         attach: async target => {
-            if (cancelled || hasPort || !session.open) {
+            if (cancelled || port !== undefined || !session.open) {
                 target.close()
                 throw new Error('Session no longer available for handoff')
             }
             port = target
-            hasPort = true
             await new Promise<void>((resolve, reject) => {
                 fail = reject
                 target.onmessageerror = cancel
@@ -153,7 +146,7 @@ export async function prepareHandoff (
             port.postMessage({ type: 'committed' })
         },
         resume: () => {
-            if (!returned || resumed) {
+            if (!committed || resumed) {
                 return { state: returnedState || terminalState, output: [] }
             }
             resumed = true

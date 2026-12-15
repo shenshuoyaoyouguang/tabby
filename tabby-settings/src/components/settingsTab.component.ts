@@ -36,6 +36,7 @@ export class SettingsTabComponent extends BaseTabComponent {
     configDefaults: any
     configFile: string
     private savedConfigFile: string
+    private pendingConfigWrites = 0
     isShellIntegrationInstalled = false
     checkingForUpdate = false
     updateAvailable = false
@@ -65,11 +66,10 @@ export class SettingsTabComponent extends BaseTabComponent {
         this.configDefaults = yaml.dump(config.getDefaults())
 
         const onConfigChange = () => {
-            const raw = config.readRaw()
-            if (this.configFile === this.savedConfigFile) {
-                this.configFile = raw
+            // writeRaw 在重载前也会发出变更通知，期间保留编辑器和已保存的基准文本。
+            if (!this.pendingConfigWrites) {
+                this.syncConfigFile(this.savedConfigFile)
             }
-            this.savedConfigFile = raw
             this.padWindowControls = hostApp.platform === Platform.macOS
                 && config.store.appearance.tabsLocation !== 'top'
         }
@@ -107,10 +107,24 @@ export class SettingsTabComponent extends BaseTabComponent {
         }
     }
 
-    saveConfigFile () {
-        if (this.isConfigFileValid()) {
-            this.savedConfigFile = this.configFile
-            this.config.writeRaw(this.configFile)
+    async saveConfigFile () {
+        if (!this.isConfigFileValid()) {
+            return
+        }
+        const draft = this.configFile
+        this.pendingConfigWrites++
+        try {
+            await this.config.writeRaw(draft)
+            this.syncConfigFile(draft)
+        } finally {
+            this.pendingConfigWrites--
+        }
+    }
+
+    private syncConfigFile (previous: string) {
+        this.savedConfigFile = this.config.readRaw()
+        if (this.configFile === previous) {
+            this.configFile = this.savedConfigFile
         }
     }
 
@@ -138,7 +152,7 @@ export class SettingsTabComponent extends BaseTabComponent {
             type: 'settings-handoff',
             activeTab: this.activeTab,
             showConfigDefaults: this.showConfigDefaults,
-            configFile: this.configFile === this.savedConfigFile ? undefined : this.configFile,
+            configFile: this.pendingConfigWrites || this.configFile !== this.savedConfigFile ? this.configFile : undefined,
         }
     }
 

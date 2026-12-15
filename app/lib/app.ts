@@ -5,7 +5,8 @@ import { spawnSync } from 'child_process'
 import { execFile } from 'mz/child_process'
 import * as path from 'path'
 import * as fs from 'fs'
-import { Subject, throttleTime } from 'rxjs'
+import { Subject, Subscription, throttleTime } from 'rxjs'
+import { isValidHandoffSplit, maxHandoffSessions } from '../../tabby-core/src/services/tabHandoffValidation'
 
 import { saveConfig } from './config'
 import { Window, WindowOptions } from './window'
@@ -17,15 +18,41 @@ import { TabDrag, detachedBounds } from './tabDrag'
 interface TabHandoff {
     source: Window
     destination: Window|null
-    acceptingContents?: WebContents
     sourceContents: WebContents
     accepted: boolean
     ownedDestination: boolean
     expectedSessions: Set<string>
     returnedSessions: Set<string>
     returning?: { point: Point, metadata: object }
-    released: boolean
-    closedSubscription?: { unsubscribe: () => void }
+    destinationClosed: boolean
+    closeTimeout?: ReturnType<typeof setTimeout>
+    closedSubscription: Subscription
+}
+
+function getHandoffSessions (sessions: any, handoffId: string): Set<string>|null {
+    if (sessions === undefined) {
+        return new Set([handoffId])
+    }
+    if (!Array.isArray(sessions) || !sessions.length || sessions.length > maxHandoffSessions) {
+        return null
+    }
+    const ids = new Set<string>()
+    for (const session of sessions) {
+        if (!session || Array.isArray(session) || typeof session.id !== 'string' || session.id.length > 256 ||
+            !session.id.trim() || ids.has(session.id) || typeof session.terminalState !== 'string') {
+            return null
+        }
+        ids.add(session.id)
+    }
+    return ids
+}
+
+function isValidTabReturnMetadata (metadata: any, sessionCount: number): boolean {
+    return !!metadata && !Array.isArray(metadata) && typeof metadata.tabTitle === 'string' &&
+        typeof metadata.tabCustomTitle === 'string' && typeof metadata.tabPinned === 'boolean' &&
+        (metadata.tabColor === null || typeof metadata.tabColor === 'string') &&
+        (metadata.tabIcon === null || typeof metadata.tabIcon === 'string') &&
+        (metadata.split === undefined || isValidHandoffSplit(metadata.split, sessionCount))
 }
 
 export class Application {
@@ -66,11 +93,12 @@ export class Application {
         ipcMain.on('app:detached-session-closed', (event, handoffId: string) => this.releaseTabHandoff(event.sender, handoffId))
         ipcMain.handle('app:begin-tab-return', (event, id, sessions: string[], target, metadata) => {
             const handoff = this.tabHandoffs.get(id)
-            if (!handoff?.accepted || !!handoff.returning || handoff.destination?.webContents !== event.sender ||
+            if (!handoff?.accepted || !!handoff.returning || handoff.destinationClosed || handoff.destination?.webContents !== event.sender ||
                 handoff.sourceContents.isDestroyed() || handoff.sourceContents.id !== target?.targetId ||
-                !Number.isFinite(target.point?.x) || !Number.isFinite(target.point?.y) || !metadata ||
-                !Array.isArray(sessions) || new Set(sessions).size !== handoff.expectedSessions.size ||
-                !sessions.every(session => handoff.expectedSessions.has(session))) {
+                !Number.isFinite(target.point?.x) || !Number.isFinite(target.point?.y) ||
+                !Array.isArray(sessions) || sessions.length !== handoff.expectedSessions.size ||
+                new Set(sessions).size !== sessions.length || ![...sessions].every(session => handoff.expectedSessions.has(session)) ||
+                !isValidTabReturnMetadata(metadata, sessions.length)) {
                 return false
             }
             handoff.returning = { point: target.point, metadata }
@@ -173,11 +201,15 @@ export class Application {
 
     private async openDetachedTab (sourceContents: WebContents, data: any): Promise<boolean> {
         if (
-            !data || typeof data.handoffId !== 'string' || data.handoffId.length > 128 ||
+            !data || typeof data.handoffId !== 'string' || data.handoffId.length > 128 || !data.handoffId.trim() ||
             data.position && (!Number.isFinite(data.position.x) || !Number.isFinite(data.position.y)) ||
             !data.recoveryToken || typeof data.recoveryToken.type !== 'string' ||
             typeof data.terminalState !== 'string' || this.tabHandoffs.has(data.handoffId) || this.pendingTabHandoffs.has(data.handoffId)
         ) {
+            return false
+        }
+        const expectedSessions = getHandoffSessions(data.sessions, data.handoffId)
+        if (!expectedSessions) {
             return false
         }
         const source = this.windows.find(window => window.webContents === sourceContents)
@@ -190,13 +222,10 @@ export class Application {
             return false
         }
         this.pendingTabHandoffs.add(data.handoffId)
-        const expectedSessions = new Set<string>((data.sessions ?? []).map((session: any) => session.id))
-        if (!expectedSessions.size) {
-            expectedSessions.add(data.handoffId)
-        }
         const handoff: TabHandoff = {
             source, destination: requestedTarget ?? null, sourceContents, accepted: false, ownedDestination: !requestedTarget,
-            expectedSessions, returnedSessions: new Set(), released: false,
+            expectedSessions, returnedSessions: new Set(), destinationClosed: false,
+            closedSubscription: source.closed$.subscribe(() => this.cancelTabHandoff(sourceContents, data.handoffId)),
         }
         this.tabHandoffs.set(data.handoffId, handoff)
         try {
@@ -206,26 +235,19 @@ export class Application {
             })
             const destination = requestedTarget ?? this.windows[this.windows.length - 1]!
             handoff.destination = destination
-            handoff.closedSubscription = destination.closed$.subscribe(() => {
-                if (handoff.accepted) {
-                    if (!sourceContents.isDestroyed()) {
-                        sourceContents.send('host:detached-session-window-closed', data.handoffId)
-                    }
-                } else {
-                    if (!sourceContents.isDestroyed()) {
-                        sourceContents.send('host:detached-session-failed', data.handoffId)
-                    }
-                    this.releaseTabHandoff(sourceContents, data.handoffId)
-                }
-                if (handoff.accepted) {
-                    this.releaseTabHandoff(sourceContents, data.handoffId)
-                }
-            })
+            const onDestinationClosed = () => {
+                handoff.destinationClosed = true
+                this.finishTabReturn(data.handoffId, handoff)
+            }
+            handoff.closedSubscription.add(destination.closed$.subscribe(onDestinationClosed))
+            destination.webContents.once('render-process-gone', onDestinationClosed)
+            handoff.closedSubscription.add(() => destination.webContents.off('render-process-gone', onDestinationClosed))
             await ready
+            if (this.tabHandoffs.get(data.handoffId) !== handoff) {
+                return false
+            }
             if (requestedTarget) {
                 destination.webContents.send('host:incoming-detached-tab', data)
-            } else if (handoff.acceptingContents) {
-                this.deliverTabHandoff(data.handoffId, handoff)
             }
             return true
         } catch (error) {
@@ -239,23 +261,21 @@ export class Application {
 
     private acceptDetachedTab (destinationContents: WebContents, handoffId: string): boolean {
         const handoff = this.tabHandoffs.get(handoffId)
-        if (!handoff) {
+        if (!handoff || handoff.accepted || handoff.destination?.webContents !== destinationContents) {
             return false
         }
-        if (handoff.destination && handoff.destination.webContents !== destinationContents) {
-            return false
+        try {
+            handoff.destination.focus()
+            const { port1, port2 } = new MessageChannelMain()
+            handoff.source.acquireHandoff()
+            handoff.accepted = true
+            handoff.sourceContents.postMessage('host:tab-handoff-source', { handoffId }, [port1])
+            destinationContents.postMessage('host:detached-session-port', { handoffId }, [port2])
+            return true
+        } catch (error) {
+            this.rejectDetachedTab(destinationContents, handoffId)
+            throw error
         }
-        if (handoff.acceptingContents) {
-            return false
-        }
-        if (handoff.accepted) {
-            return false
-        }
-        handoff.acceptingContents = destinationContents
-        if (handoff.destination) {
-            this.deliverTabHandoff(handoffId, handoff)
-        }
-        return true
     }
 
     private rejectDetachedTab (destinationContents: WebContents, handoffId: string): void {
@@ -263,23 +283,13 @@ export class Application {
         if (!handoff || handoff.destination?.webContents !== destinationContents) {
             return
         }
-        if (!handoff.sourceContents.isDestroyed()) {
-            handoff.sourceContents.send('host:detached-session-failed', handoffId)
+        try {
+            if (!handoff.sourceContents.isDestroyed()) {
+                handoff.sourceContents.send('host:detached-session-failed', handoffId)
+            }
+        } finally {
+            this.cancelTabHandoff(handoff.sourceContents, handoffId)
         }
-        if (handoff.ownedDestination) {
-            handoff.destination.close()
-        }
-        this.releaseTabHandoff(handoff.sourceContents, handoffId)
-    }
-
-    private deliverTabHandoff (handoffId: string, handoff: TabHandoff): void {
-        const destinationContents = handoff.acceptingContents!
-        const { port1, port2 } = new MessageChannelMain()
-        handoff.source.acquireHandoff()
-        handoff.destination?.focus()
-        handoff.accepted = true
-        handoff.sourceContents.postMessage('host:tab-handoff-source', { handoffId }, [port1])
-        destinationContents.postMessage('host:detached-session-port', { handoffId }, [port2])
     }
 
     private cancelTabHandoff (sourceContents: WebContents, handoffId: string): void {
@@ -287,27 +297,45 @@ export class Application {
         if (!handoff || handoff.sourceContents !== sourceContents) {
             return
         }
+        this.releaseTabHandoff(sourceContents, handoffId)
         if (handoff.ownedDestination) {
             handoff.destination?.close()
         }
-        this.releaseTabHandoff(sourceContents, handoffId)
     }
 
     private returnDetachedSession (destinationContents: WebContents, handoffId: string, sessionId: string): void {
         const handoff = this.tabHandoffs.get(handoffId)
-        if (!handoff || handoff.destination?.webContents !== destinationContents || !handoff.expectedSessions.has(sessionId)) {
+        if (!handoff?.accepted || handoff.destination?.webContents !== destinationContents || !handoff.expectedSessions.has(sessionId)) {
             return
         }
         handoff.returnedSessions.add(sessionId)
-        if (handoff.returnedSessions.size === handoff.expectedSessions.size && !handoff.released) {
-            if (handoff.returning && !handoff.sourceContents.isDestroyed()) {
-                handoff.sourceContents.send('host:tab-returned', { handoffId, ...handoff.returning })
-                handoff.source.focus()
-                this.releaseTabHandoff(handoff.sourceContents, handoffId)
+        this.finishTabReturn(handoffId, handoff)
+    }
+
+    private finishTabReturn (handoffId: string, handoff: TabHandoff, timedOut = false): void {
+        const complete = handoff.returnedSessions.size === handoff.expectedSessions.size
+        if (!handoff.destinationClosed && !complete) {
+            return
+        }
+        const source = handoff.sourceContents
+        // 普通恢复通知会消耗源窗口的记录。关闭与全部确认可以乱序，只在其中一方已到达后计时。
+        const ready = complete && (handoff.destinationClosed || !!handoff.returning)
+        if (handoff.accepted && !ready && !timedOut && !source.isDestroyed()) {
+            handoff.closeTimeout ??= setTimeout(() => this.finishTabReturn(handoffId, handoff, true), 2000)
+            return
+        }
+        try {
+            if (source.isDestroyed()) {
                 return
             }
-            handoff.released = true
-            handoff.source.releaseHandoff()
+            if (complete && handoff.returning) {
+                source.send('host:tab-returned', { handoffId, ...handoff.returning })
+                handoff.source.focus()
+            } else {
+                source.send(handoff.accepted ? 'host:detached-session-window-closed' : 'host:detached-session-failed', handoffId)
+            }
+        } finally {
+            this.releaseTabHandoff(source, handoffId)
         }
     }
 
@@ -317,9 +345,9 @@ export class Application {
             return
         }
         this.tabHandoffs.delete(handoffId)
-        handoff.closedSubscription?.unsubscribe()
-        if (handoff.accepted && !handoff.released) {
-            handoff.released = true
+        handoff.closedSubscription.unsubscribe()
+        clearTimeout(handoff.closeTimeout)
+        if (handoff.accepted) {
             handoff.source.releaseHandoff()
         }
     }

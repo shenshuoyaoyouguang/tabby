@@ -9,6 +9,7 @@ import macOSRelease from 'macos-release'
 import { compare as compareVersions } from 'compare-versions'
 
 import type { Application } from './app'
+import type { DetachedTabLaunch } from '../../tabby-core/src/api/mainProcess'
 import { parseArgs } from './cli'
 import { parseTabbyURL, isTabbyURL } from './urlHandler'
 import { isWindowsBuild } from './windows'
@@ -17,7 +18,7 @@ import { isWindowsBuild } from './windows'
 export interface WindowOptions {
     hidden?: boolean
     initialBounds?: Rectangle
-    detachedTab?: { handoffId: string, recoveryToken: any, terminalState: string, position?: { x: number, y: number } }
+    detachedTab?: DetachedTabLaunch
 }
 
 type GlasstronWindow = BrowserWindow & {

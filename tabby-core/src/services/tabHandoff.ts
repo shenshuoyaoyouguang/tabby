@@ -1,25 +1,17 @@
 import { BaseTabComponent } from '../components/baseTab.component'
 import { SplitTabComponent } from '../components/splitTab.component'
 import { TabRecoveryService } from './tabRecovery.service'
-import { HostAppService, createSessionHandoffPort } from '../api/hostApp'
+import { HostAppService, SessionHandoff, TabDragPoint, createSessionHandoffPort } from '../api/hostApp'
 
 interface HandoffTab extends BaseTabComponent {
     sessionHandoffId?: string
     sessionHandoffSessionId?: string
+    sessionHandoffIndex?: number
     prepareSessionReturn?: () => Promise<boolean>
     cancelSessionReturn?: () => void
     returnSessionToOwner?: (merging: boolean) => Promise<void>
-    prepareSessionHandoff?: () => Promise<HandoffSession>
-    restoreSessionHandoff: (state: string, resume?: () => { state: string, output: Buffer[] }) => Promise<void>
-}
-
-interface HandoffSession {
-    terminalState: string
-    isAlive: () => boolean
-    attach: (port: MessagePort) => Promise<void>
-    commit: () => void
-    cancel: () => void
-    resume: () => { state: string, output: Buffer[] }
+    prepareSessionHandoff?: () => Promise<SessionHandoff>
+    restoreSessionHandoff: (state: string, resume?: SessionHandoff['resume']) => Promise<void>
 }
 
 function annotateSessionIndices (token: any, next: { value: number }): any {
@@ -47,7 +39,31 @@ export class TabHandoff {
             typeof (session as HandoffTab).restoreSessionHandoff === 'function')
     }
 
-    async tearOffTab (tab: BaseTabComponent, position?: { x: number, y: number }, target?: { targetId: number, point: { x: number, y: number } }): Promise<boolean> {
+    private async moveView (tab: BaseTabComponent, handoffId: string, position?: TabDragPoint, target?: { targetId: number, point: TabDragPoint }): Promise<boolean> {
+        const recoveryToken = await this.recovery.getHandoffToken(tab)
+        if (!recoveryToken || !this.app.tabs.includes(tab)) {
+            return false
+        }
+        const opened = await this.hostApp.openDetachedTab({
+            handoffId, recoveryToken, viewOnly: true, terminalState: '', position, ...target,
+        }, port => new Promise<void>((resolve, reject) => {
+            port.onmessage = event => {
+                port.close()
+                if (event.data === 'attached') {
+                    resolve()
+                } else {
+                    reject(new Error('View handoff rejected'))
+                }
+            }
+        }))
+        if (opened) {
+            this.hostApp.releaseDetachedTab(handoffId)
+            tab.destroy()
+        }
+        return opened
+    }
+
+    async tearOffTab (tab: BaseTabComponent, position?: TabDragPoint, target?: { targetId: number, point: TabDragPoint }): Promise<boolean> {
         if (!this.canTearOffTab(tab) || !this.app.tabs.includes(tab)) {
             return false
         }
@@ -57,33 +73,17 @@ export class TabHandoff {
         const maximized = tab instanceof SplitTabComponent ? tab.getMaximizedTab() : null
         const focusedPane = focused ? panes.indexOf(focused) : -1
         const maximizedPane = maximized ? panes.indexOf(maximized) : -1
-        const ownerStillPresent = () => this.app.tabs.includes(tab) &&
-            (!(tab instanceof SplitTabComponent) || tab.getAllTabs().length === sessionTabs.length && tab.getAllTabs().every((session, i) => session === sessionTabs[i]))
+        const ownerStillPresent = () => {
+            const current = tab instanceof SplitTabComponent ? tab.getAllTabs() : [tab]
+            return this.app.tabs.includes(tab) && current.length === panes.length && current.every((pane, i) => pane === panes[i])
+        }
         const id = `tab-${Date.now()}-${Math.random().toString(36).slice(2)}`
-        const handoffs: HandoffSession[] = []
+        const handoffs: SessionHandoff[] = []
+        let opened = false
+        let committed = false
         try {
             if (tab.getHandoffToken) {
-                const recoveryToken = await this.recovery.getHandoffToken(tab)
-                if (!recoveryToken || !ownerStillPresent()) {
-                    return false
-                }
-                const opened = await this.hostApp.openDetachedTab({
-                    handoffId: id, recoveryToken, viewOnly: true, terminalState: '', position, ...target,
-                }, port => new Promise<void>((resolve, reject) => {
-                    port.onmessage = event => {
-                        port.close()
-                        if (event.data === 'attached') {
-                            resolve()
-                        } else {
-                            reject(new Error('View handoff rejected'))
-                        }
-                    }
-                }))
-                if (opened) {
-                    this.hostApp.releaseDetachedTab(id)
-                    tab.destroy()
-                }
-                return opened
+                return await this.moveView(tab, id, position, target)
             }
             // Returning an intact group directly avoids creating an A -> B -> A proxy chain.
             const previous = sessionTabs[0].sessionHandoffId
@@ -95,7 +95,8 @@ export class TabHandoff {
                     tabColor: tab.color, tabIcon: tab.icon,
                     split: tab instanceof SplitTabComponent ? {
                         layout: tab.getHandoffLayout(), focused: focusedPane, maximized: maximizedPane,
-                        order: sessionIds.map(sessionId => tab.sessionHandoffSessions?.findIndex(session => session.id === sessionId) ?? -1),
+                        // 拆分后重组的容器没有原始会话表，位置随窗格保留。
+                        order: sessionTabs.map((pane, index) => pane.sessionHandoffIndex ?? index),
                     } : undefined,
                 })
                 if (returning) {
@@ -116,12 +117,10 @@ export class TabHandoff {
                 handoffs.push(await session.prepareSessionHandoff!())
             }
             if (!ownerStillPresent()) {
-                handoffs.forEach(handoff => handoff.cancel())
                 return false
             }
             const token = await this.recovery.getFullRecoveryToken(tab)
             if (!token || !ownerStillPresent()) {
-                handoffs.forEach(handoff => handoff.cancel())
                 return false
             }
             const recoveryToken = annotateSessionIndices(token, { value: 0 })
@@ -130,7 +129,7 @@ export class TabHandoff {
                 recoveryToken.maximizedPane = maximizedPane
             }
             const sessions = handoffs.map((handoff, index) => ({ id: `${id}-${index}`, terminalState: handoff.terminalState }))
-            const opened = await this.hostApp.openDetachedTab({
+            opened = await this.hostApp.openDetachedTab({
                 handoffId: id,
                 recoveryToken,
                 terminalState: handoffs[0].terminalState,
@@ -141,8 +140,8 @@ export class TabHandoff {
             }, port => Promise.all(
                 handoffs.map((handoff, index) => handoff.attach(createSessionHandoffPort(port, sessions[index].id))),
             ).then(() => undefined))
-            if (!opened || !ownerStillPresent()) {
-                handoffs.forEach(handoff => handoff.cancel())
+            // 等待其他窗格确认时，已确认的窗格仍可能因输出超限而取消。
+            if (!opened || !ownerStillPresent() || !handoffs.every(handoff => handoff.isAlive())) {
                 return false
             }
             handoffs.forEach(handoff => handoff.commit())
@@ -161,11 +160,18 @@ export class TabHandoff {
                 }))
                 return restored.some(Boolean)
             })
+            committed = true
             return true
         } catch (error) {
-            handoffs.forEach(handoff => handoff.cancel())
             console.warn('Could not transfer tab to a new window:', error)
             return false
+        } finally {
+            if (!committed) {
+                handoffs.forEach(handoff => handoff.cancel())
+                if (opened) {
+                    this.hostApp.releaseDetachedTab(id)
+                }
+            }
         }
     }
 }

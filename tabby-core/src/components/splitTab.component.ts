@@ -7,6 +7,7 @@ import { TabsService, NewTabParameters } from '../services/tabs.service'
 import { HotkeysService } from '../services/hotkeys.service'
 import { TabRecoveryService } from '../services/tabRecovery.service'
 import { AppService } from '../services/app.service'
+import { isValidHandoffSplit } from '../services/tabHandoffValidation'
 
 export interface SplitHandoffLayout {
     orientation: SplitOrientation
@@ -374,31 +375,21 @@ export class SplitTabComponent extends BaseTabComponent implements AfterViewInit
 
     restoreHandoffLayout (layout: SplitHandoffLayout, order: number[], focused: number, maximized: number): void {
         const original = this.getAllTabs()
-        const panes = order.map(i => original[i])
-        if (panes.length !== original.length || new Set(panes).size !== panes.length || !panes.every(Boolean)) {
+        if (!isValidHandoffSplit({ layout, order, focused, maximized }, original.length)) {
             return
         }
-        const used = new Set<number>()
+        const panes = order.map(i => original[i])
         const restore = (state: SplitHandoffLayout): SplitContainer => {
             const container = new SplitContainer()
             container.orientation = state.orientation
             container.ratios = [...state.ratios]
-            container.children = state.children.map(child => {
-                if (typeof child !== 'number') {
-                    return restore(child)
-                }
-                used.add(child)
-                return panes[child]
-            })
+            container.children = state.children.map(child => typeof child === 'number' ? panes[child] : restore(child))
             return container
         }
-        const root = restore(layout)
-        if (used.size === panes.length && panes.every((_, i) => used.has(i))) {
-            this.root = root
-            this.focusedTab = panes[focused] ?? null
-            this.maximizedTab = panes[maximized] ?? null
-            this.layout()
-        }
+        this.root = restore(layout)
+        this.focusedTab = panes[focused] ?? null
+        this.maximizedTab = panes[maximized] ?? null
+        this.layout()
     }
 
     getFocusedTab (): BaseTabComponent|null {
@@ -777,12 +768,13 @@ export class SplitTabComponent extends BaseTabComponent implements AfterViewInit
             return
         }
 
+        // 先从顶层移除源标签，避免销毁空的 split 外壳时触发关闭事件。
+        this.tabAdopted.next(tab)
         if (zone.type === 'relative') {
             this.add(tab, zone.relativeTo ?? null, zone.side)
         } else {
             this.add(tab, zone.container.children[zone.position], zone.container.orientation === 'h' ? 'r' : 'b')
         }
-        this.tabAdopted.next(tab)
     }
 
     destroy (): void {
@@ -1074,6 +1066,7 @@ export class SplitTabComponent extends BaseTabComponent implements AfterViewInit
                         sessionHandoffCloseWindowOnFailure: this.sessionHandoffCloseWindowOnFailure,
                         sessionHandoffId: this.sessionHandoffId,
                         sessionHandoffSessionId: handoff.id,
+                        sessionHandoffIndex: childState.sessionHandoffIndex,
                     }
                 } else if (this.sessionHandoffPort) {
                     recovered.inputs = {

@@ -12,6 +12,15 @@ export enum Platform {
     Web = 'Web',
 }
 
+export interface SessionHandoff {
+    terminalState: string
+    isAlive: () => boolean
+    attach: (port: MessagePort) => Promise<void>
+    commit: () => void
+    cancel: () => void
+    resume: () => { state: string, output: Buffer[] }
+}
+
 export interface TabReturn {
     handoffId: string
     point: TabDragPoint
@@ -31,7 +40,12 @@ export interface TabDragDrop {
     position?: TabDragPoint
 }
 
+// 同一窗口的所有分屏共用一个物理端口，由最后一个分屏负责关闭。
+const handoffPortUsers = new WeakMap<MessagePort, number>()
+
 export function createSessionHandoffPort (port: MessagePort, id: string): MessagePort {
+    handoffPortUsers.set(port, (handoffPortUsers.get(port) ?? 0) + 1)
+    let closed = false
     let onmessage: ((event: MessageEvent) => void)|null = null
     let onmessageerror: ((event: MessageEvent) => void)|null = null
     const pending: MessageEvent[] = []
@@ -50,10 +64,28 @@ export function createSessionHandoffPort (port: MessagePort, id: string): Messag
     port.addEventListener('messageerror', messageError)
     port.start()
     return {
-        postMessage: (data: unknown, transfer?: Transferable[]) => port.postMessage({ sessionId: id, message: data }, transfer ?? []),
+        postMessage: (data: unknown, transfer?: Transferable[]) => {
+            if (!closed) {
+                port.postMessage({ sessionId: id, message: data }, transfer ?? [])
+            }
+        },
         close: () => {
+            if (closed) {
+                return
+            }
+            closed = true
+            pending.length = 0
+            onmessage = null
+            onmessageerror = null
             port.removeEventListener('message', message)
             port.removeEventListener('messageerror', messageError)
+            const remaining = handoffPortUsers.get(port)! - 1
+            if (remaining) {
+                handoffPortUsers.set(port, remaining)
+            } else {
+                handoffPortUsers.delete(port)
+                port.close()
+            }
         },
         start: () => undefined,
         get onmessage () { return onmessage as any },

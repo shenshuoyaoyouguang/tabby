@@ -2,7 +2,8 @@
 import { Component, Injectable, Injector } from '@angular/core'
 import { TranslateService } from '@ngx-translate/core'
 import { RecoveryToken, TabRecoveryProvider } from '../api/tabRecovery'
-import { BaseTabComponent } from './baseTab.component'
+import { BaseTabComponent, GetRecoveryTokenOptions } from './baseTab.component'
+import { AppService } from '../services/app.service'
 import { ConfigService } from '../services/config.service'
 import { LocaleService } from '../services/locale.service'
 
@@ -16,12 +17,13 @@ export class WelcomeTabComponent extends BaseTabComponent {
     enableGlobalHotkey = true
     enableAnalytics: boolean = this.config.store.enableAnalytics
     allLanguages = LocaleService.allLanguages
+    private closingAndDisabling = false
 
     constructor (
         public config: ConfigService,
         public locale: LocaleService,
         translate: TranslateService,
-        injector: Injector,
+        private injector: Injector,
     ) {
         super(injector)
         this.setTitle(translate.instant('Welcome'))
@@ -35,6 +37,10 @@ export class WelcomeTabComponent extends BaseTabComponent {
         }
     }
 
+    async getRecoveryToken (options?: GetRecoveryTokenOptions & { forUndo?: boolean }): Promise<WelcomeHandoffToken|null> {
+        return this.closingAndDisabling && options?.forUndo ? this.getHandoffToken() : null
+    }
+
     async closeAndDisable () {
         this.config.store.enableAnalytics = this.enableAnalytics
         this.config.store.enableWelcomeTab = false
@@ -43,7 +49,12 @@ export class WelcomeTabComponent extends BaseTabComponent {
             this.config.store.hotkeys['toggle-window'] = []
         }
         await this.config.save()
-        this.destroy()
+        this.closingAndDisabling = true
+        try {
+            await this.injector.get(AppService).closeTab(this, true, true)
+        } finally {
+            this.closingAndDisabling = false
+        }
     }
 }
 

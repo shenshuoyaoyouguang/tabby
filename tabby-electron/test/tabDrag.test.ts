@@ -6,10 +6,15 @@ import { setImmediate as flush } from 'node:timers/promises'
 import { compileFunction } from 'node:vm'
 import ts from 'typescript'
 
-const source = readFileSync(new URL('../../app/lib/tabDrag.ts', import.meta.url), 'utf8')
-const { outputText } = ts.transpileModule(source, {
-    compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS },
-})
+function compile (file: string) {
+    const source = readFileSync(new URL(file, import.meta.url), 'utf8')
+    const { outputText } = ts.transpileModule(source, {
+        compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS, experimentalDecorators: true },
+    })
+    return compileFunction(outputText, ['exports', 'require'])
+}
+
+const loadTabDrag = compile('../../app/lib/tabDrag.ts')
 
 function fixture () {
     const ipcMain = new EventEmitter()
@@ -71,13 +76,13 @@ function fixture () {
     }
 
     const bindings: any = {}
-    compileFunction(outputText, ['exports', 'require'])(bindings, () => ({ BrowserWindow, ipcMain, screen, app }))
+    loadTabDrag(bindings, () => ({ BrowserWindow, ipcMain, screen, app }))
     const controller = new bindings.TabDrag(() => windows)
     const sender = windows[0].webContents
     const emit = (event, ...args) => ipcMain.emit('app:tab-drag-' + event, { sender }, ...args)
     const start = () => emit('start', { x: 10, y: 50, width: 800, height: 400 })
     return { controller, sender, cursor, emit, start, previews, moves, captures, thumbnailSizes, sent, windows,
-        detachedBounds: bindings.detachedBounds, screen, BrowserWindow }
+        detachedBounds: bindings.detachedBounds, screen, BrowserWindow, app, makeWindow }
 }
 
 test('existing window receives CSS coordinates, including negative screen origin, frame and page zoom', () => {
@@ -85,6 +90,39 @@ test('existing window receives CSS coordinates, including negative screen origin
     assert.deepEqual(controller.drop(sender, cursor, true), { targetId: 2, point: { x: 100, y: 60 } })
     windows[1].isMinimized = () => true
     assert.deepEqual(controller.drop(sender, cursor, false), { position: cursor })
+})
+
+test('重叠目标优先选择最近聚焦的窗口，跳过已最小化的窗口', () => {
+    const { app, controller, sender, cursor, windows, makeWindow } = fixture()
+    const other = makeWindow(3, -850)
+    windows.push(other)
+    app.emit('browser-window-focus', {}, windows[1])
+    app.emit('browser-window-focus', {}, other)
+    assert.equal(controller.drop(sender, cursor, false).targetId, 3)
+    app.emit('browser-window-focus', {}, windows[1])
+    assert.equal(controller.drop(sender, cursor, false).targetId, 2)
+    windows[1].isMinimized = () => true
+    assert.equal(controller.drop(sender, cursor, false).targetId, 3)
+})
+
+test('ElectronHostAppService.dropTabDrag 转发落点和 onlyTab 并返回目标窗口的 CSS 坐标', async () => {
+    const { controller, sender, cursor, moves } = fixture()
+    const bindings: any = {}
+    compile('../src/services/hostApp.service.ts')(bindings, () => ({
+        Injectable: () => value => value, HostAppService: class {}, isWindowsBuild: () => false,
+    }))
+    const ipcRenderer = Object.assign(new EventEmitter(), {
+        async invoke (channel, position, onlyTab) {
+            assert.equal(channel, 'app:tab-drag-drop')
+            return controller.drop(sender, position, onlyTab)
+        },
+    })
+    const host = new bindings.ElectronHostAppService(null, { ipcRenderer }, null)
+    assert.deepEqual(await host.dropTabDrag(cursor, false), { targetId: 2, point: { x: 100, y: 60 } })
+    const desktop = { x: 800, y: 100 }
+    assert.deepEqual(await host.dropTabDrag(desktop, false), { position: desktop })
+    assert.equal(await host.dropTabDrag(desktop, true), null)
+    assert.deepEqual(moves, [{ x: 400, y: 80, width: 600, height: 700 }])
 })
 
 test('invalid drops cancel and only-tab desktop drop repositions the original window', () => {

@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
+import { once } from 'node:events'
 import { describe, it } from 'node:test'
+import { setImmediate as flush } from 'node:timers/promises'
 import { MessageChannel } from 'node:worker_threads'
 import { BaseSession } from '../src/session.ts'
 import { DetachedTerminalSession, prepareHandoff } from '../src/api/detachedSession.ts'
@@ -96,6 +98,45 @@ describe('cross-window terminal handoff', () => {
         await view.destroy()
     })
 
+    it('目标确认后源端取消交接，代理退出而原会话继续运行', async t => {
+        const owner = new TestSession()
+        const { port1, port2 } = new MessageChannel()
+        t.after(() => {
+            port1.close()
+            port2.close()
+            return owner.destroy()
+        })
+        const handoff = await prepareHandoff(owner, async () => 'screen', () => assert.fail('提前释放'), () => {})
+        const view = new DetachedTerminalSession(logger, port2 as unknown as MessagePort)
+        const attached = handoff.attach(port1 as unknown as MessagePort)
+        await view.waitForState()
+        view.acknowledgeAttached()
+        await attached
+        const closed = once(port2, 'close')
+        handoff.cancel()
+        await closed
+        assert.equal(view.open, false)
+        assert.equal(owner.open, true)
+    })
+
+    it('rejects attach after buffered output exceeds the handoff limit without closing the owner', async t => {
+        const owner = new TestSession()
+        const handoff = await prepareHandoff(owner, async () => 'live screen', () => assert.fail('owner view released'), () => { void owner.destroy() })
+        owner.emit('x'.repeat(8 * 1024 * 1024))
+        owner.emit('!')
+
+        const { port1, port2 } = new MessageChannel()
+        t.after(() => {
+            port1.close()
+            port2.close()
+            return owner.destroy()
+        })
+        // 若超限未取消，正常确认能让 attach 完成，避免断言一直等待。
+        port2.once('message', () => port2.postMessage({ type: 'attached' }))
+        await assert.rejects(handoff.attach(port1 as unknown as MessagePort), /Session no longer available for handoff/)
+        assert.equal(owner.open, true)
+    })
+
     it('returns the live owner session when the detached window closes', async () => {
         const owner = new TestSession()
         let released = false
@@ -114,6 +155,64 @@ describe('cross-window terminal handoff', () => {
         assert.equal(released, true)
         owner.emit('returning output')
         assert.deepEqual(handoff.resume(), { state: 'returned screen', output: [Buffer.from('returning output')] })
+    })
+
+    it('resolves a pending remote request immediately when the owner closes', async t => {
+        const owner = new TestSession()
+        const received = new Promise<'received'>(resolve => {
+            owner.getWorkingDirectory = () => {
+                resolve('received')
+                return new Promise(() => {})
+            }
+        })
+        const handoff = await prepareHandoff(owner, async () => 'live screen', () => {}, () => {})
+        const { port1, port2 } = new MessageChannel()
+        t.after(() => {
+            port1.close()
+            port2.close()
+        })
+        const view = new DetachedTerminalSession(logger, port2 as unknown as MessagePort)
+        const attached = handoff.attach(port1 as unknown as MessagePort)
+        await view.waitForState()
+        view.acknowledgeAttached()
+        await attached
+        const committed = once(port2, 'message')
+        handoff.commit()
+        assert.equal((await committed)[0].type, 'committed')
+
+        const request = view.getWorkingDirectory()
+        assert.equal(await Promise.race([received, request]), 'received')
+        assert.equal(await Promise.race([request, flush('pending')]), 'pending')
+
+        const closed = once(port2, 'message')
+        await owner.destroy()
+        assert.equal((await closed)[0].type, 'closed')
+        assert.equal(await Promise.race([request, flush('pending')]), null)
+        assert.equal(view.open, false)
+    })
+
+    it('目标异常退出后恢复原始快照并停止向旧端口转发', async t => {
+        const owner = new TestSession()
+        const { port1, port2 } = new MessageChannel()
+        t.after(() => {
+            port1.close()
+            port2.close()
+            return owner.destroy()
+        })
+        const handoff = await prepareHandoff(owner, async () => 'snapshot', () => {}, () => {})
+        port2.once('message', () => port2.postMessage({ type: 'attached' }))
+        await handoff.attach(port1 as unknown as MessagePort)
+        const committed = once(port2, 'message')
+        handoff.commit()
+        await committed
+
+        const messages: unknown[] = []
+        port2.on('message', message => messages.push(message))
+        assert.deepEqual(handoff.resume(), { state: 'snapshot', output: [] })
+        owner.emit('after resume')
+        await owner.destroy()
+        await once(port2, 'close')
+        assert.deepEqual(messages, [])
     })
 
     it('can cancel a pending merge, replay output and retry without restarting the owner', async () => {

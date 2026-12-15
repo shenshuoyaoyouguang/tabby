@@ -148,6 +148,7 @@ export class BaseTerminalTabComponent<P extends BaseTerminalProfile> extends Bas
     protected binaryOutput = new Subject<Buffer>()
     protected sessionChanged = new Subject<BaseSession|null>()
     protected recentInputs = ''
+    private attachedDecorators: TerminalDecorator[] = []
     private bellPlayer: HTMLAudioElement
     /** When the program last reported progress via OSC 9;4, which takes over from output-based detection */
     private progressReportedAt = 0
@@ -344,13 +345,7 @@ export class BaseTerminalTabComponent<P extends BaseTerminalProfile> extends Bas
             this.frontendReady.next()
             this.frontendReady.complete()
 
-            this.config.enabledServices(this.decorators).forEach(decorator => {
-                try {
-                    decorator.attach(this)
-                } catch (e) {
-                    this.logger.warn('Decorator attach() throws', e)
-                }
-            })
+            this.attachDecorators()
 
             setTimeout(() => {
                 // Send the *current* size, not the one captured when the frontend
@@ -395,21 +390,7 @@ export class BaseTerminalTabComponent<P extends BaseTerminalProfile> extends Bas
             })
         }, 1000)
 
-        this.frontend.bell$.subscribe(() => {
-            if (this.config.store.terminal.bell === 'visual') {
-                this.frontend?.visualBell()
-            }
-            if (this.config.store.terminal.bell === 'audible') {
-                this.bellPlayer.play()
-            }
-            if (this.config.store.terminal.bellFlashFrame) {
-                this.hostWindow.flashFrame()
-            }
-            if (!this.hasFocus) {
-                this.displayActivity()
-            }
-        })
-
+        this.subscribeToBell(this.frontend)
         this.frontend.focus()
 
         this.blurred$.subscribe(() => {
@@ -438,6 +419,7 @@ export class BaseTerminalTabComponent<P extends BaseTerminalProfile> extends Bas
         }, () => {
             this.detachSessionHandlers()
             this.detachTermContainerHandlers()
+            this.detachDecorators()
             void this.frontendWriteLock.finally(() => {
                 if (this.frontend === frontend) {
                     frontend.destroy()
@@ -470,6 +452,13 @@ export class BaseTerminalTabComponent<P extends BaseTerminalProfile> extends Bas
         frontend.alternateScreenActive$.subscribe(value => {
             this.alternateScreenActive = value
         })
+        this.subscribeToBell(frontend)
+        frontend.focus()
+        this.trackRecentInputs()
+        this.attachDecorators()
+    }
+
+    private subscribeToBell (frontend: Frontend): void {
         frontend.bell$.subscribe(() => {
             if (this.config.store.terminal.bell === 'visual') {
                 frontend.visualBell()
@@ -484,18 +473,36 @@ export class BaseTerminalTabComponent<P extends BaseTerminalProfile> extends Bas
                 this.displayActivity()
             }
         })
-        frontend.focus()
+    }
+
+    private trackRecentInputs (): void {
         this.input$.subscribe(data => {
             this.recentInputs += data
             this.recentInputs = this.recentInputs.substring(this.recentInputs.length - 32)
         })
-        this.config.enabledServices(this.decorators).forEach(decorator => {
+    }
+
+    private attachDecorators (): void {
+        this.attachedDecorators = this.config.enabledServices(this.decorators)
+        for (const decorator of this.attachedDecorators) {
             try {
                 decorator.attach(this)
             } catch (error) {
                 this.logger.warn('Decorator attach() throws', error)
             }
-        })
+        }
+    }
+
+    private detachDecorators (): void {
+        const decorators = this.attachedDecorators
+        this.attachedDecorators = []
+        for (const decorator of decorators) {
+            try {
+                decorator.detach(this)
+            } catch (error) {
+                this.logger.warn('Decorator detach() throws', error)
+            }
+        }
     }
 
     private snapshotForReturn (): (() => Promise<string>)|undefined {
@@ -552,10 +559,7 @@ export class BaseTerminalTabComponent<P extends BaseTerminalProfile> extends Bas
             }
         }
 
-        this.input$.subscribe(data => {
-            this.recentInputs += data
-            this.recentInputs = this.recentInputs.substring(this.recentInputs.length - 32)
-        })
+        this.trackRecentInputs()
     }
 
     async buildContextMenu (): Promise<MenuItemOptions[]> {
@@ -714,13 +718,7 @@ export class BaseTerminalTabComponent<P extends BaseTerminalProfile> extends Bas
         this.frontend = undefined
         this.content.nativeElement.remove()
         this.detachTermContainerHandlers()
-        this.config.enabledServices(this.decorators).forEach(decorator => {
-            try {
-                decorator.detach(this)
-            } catch (e) {
-                this.logger.warn('Decorator attach() throws', e)
-            }
-        })
+        this.detachDecorators()
         this.output.complete()
         this.binaryOutput.complete()
         this.frontendReady.complete()

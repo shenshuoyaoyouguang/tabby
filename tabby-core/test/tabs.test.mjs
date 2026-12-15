@@ -28,6 +28,7 @@ load('api/tabRecovery')
 load('components/base.component')
 load('api/hostApp')
 const { BaseTabComponent } = load('components/baseTab.component')
+load('services/tabHandoffValidation')
 const { SplitTabComponent, SplitTabRecoveryProvider } = load('components/splitTab.component')
 load('components/selfPositioning.component')
 const { SplitTabDropZoneComponent } = load('components/splitTabDropZone.component')
@@ -43,12 +44,15 @@ const { TabHeaderComponent } = load('components/tabHeader.component')
 const { tabDropIndex } = load('components/tabDropIndex')
 const { AppRootComponent } = load('components/appRoot.component')
 const { CoreCommandProvider } = load('commands')
+const { WelcomeTabComponent, WelcomeTabRecoveryProvider } = load('components/welcomeTab.component', {
+    '../services/locale.service': { LocaleService: { allLanguages: [] } },
+})
 
 async function fixture (main = false, detachedTab = undefined) {
     const config = { store: { appearance: {}, terminal: {}, recoverTabs: true }, ready$: rx.of(), enabledServices: x => x }
     const bootstrap = { isMainWindow: main, detachedTab }
     const host = { windowFocused$: rx.NEVER, becameMainWindow$: new rx.Subject(), windowCloseCancelled$: new rx.Subject(), setTitle () {}, closed: 0, close () { this.closed++ } }
-    const injector = { get: () => config }
+    const injector = { get: type => type === AppService ? app : config }
     class Pane extends BaseTabComponent {
         constructor (title) {
             super(injector)
@@ -60,11 +64,17 @@ async function fixture (main = false, detachedTab = undefined) {
     }
     const recovery = new TabRecoveryService([
         new SplitTabRecoveryProvider(),
+        new WelcomeTabRecoveryProvider(),
         { applicableTo: token => token.type === 'pane', recover: () => ({ type: Pane }) },
     ], config, { create: () => console })
-    const create = ({ type, inputs }) => Object.assign(type === SplitTabComponent
-        ? new SplitTabComponent({ hotkey$: rx.NEVER }, { create }, recovery, app, injector)
-        : new Pane(), inputs)
+    function create ({ type, inputs }) {
+        if (type === WelcomeTabComponent) {
+            return Object.assign(new WelcomeTabComponent(config, {}, { instant: x => x }, injector), inputs)
+        }
+        return Object.assign(type === SplitTabComponent
+            ? new SplitTabComponent({ hotkey$: rx.NEVER }, { create }, recovery, app, injector)
+            : new Pane(), inputs)
+    }
     const hostApp = {
         detachedSessionWindowClosed$: new rx.Subject(),
         tabReturned$: new rx.Subject(),
@@ -368,6 +378,176 @@ test('undo retains split ratios through destruction and the next autosave before
     assert.deepEqual(reopened.getAllTabs().map(t => t.title), ['a', 'b'])
 })
 
+test('closing Welcome saves its settings and keeps a recoverable undo entry', async () => {
+    const { app, config } = await fixture()
+    config.store.enableAnalytics = true
+    config.store.enableWelcomeTab = true
+    config.store.pluginBlacklist = ['old']
+    config.store.hotkeys = { 'toggle-window': ['Ctrl+Shift+T'] }
+    const saved = []
+    config.save = async () => {
+        await flush()
+        saved.push(structuredClone(config.store))
+    }
+    const welcome = app.openNewTabRaw({ type: WelcomeTabComponent })
+    welcome.enableAnalytics = false
+    welcome.enableGlobalHotkey = false
+    const savesAtClose = []
+    app.tabClosed$.subscribe(() => savesAtClose.push(saved.length))
+
+    await welcome.closeAndDisable()
+
+    assert.deepEqual(savesAtClose, [1])
+    assert.equal(app.tabs.length, 0)
+    assert.equal(saved[0].enableWelcomeTab, false)
+    assert.equal(saved[0].enableAnalytics, false)
+    assert.deepEqual(saved[0].pluginBlacklist, [])
+    assert.deepEqual(saved[0].hotkeys['toggle-window'], [])
+    const reopened = await app.reopenLastTab()
+    assert.ok(reopened instanceof WelcomeTabComponent)
+    assert.equal(reopened.enableAnalytics, false)
+    assert.equal(reopened.enableGlobalHotkey, false)
+    await app.closeTab(reopened)
+    assert.equal(await app.reopenLastTab(), null)
+})
+
+test('Welcome stays out of autosave and window recovery even during close and after undo', async () => {
+    storage.tabsRecovery = '[]'
+    const { app, config, recovery } = await fixture(true)
+    const welcome = app.openNewTabRaw({ type: WelcomeTabComponent })
+    config.save = async () => {}
+    await recovery.saveTabs(app.tabs)
+    assert.equal(storage.tabsRecovery, '[]')
+    assert.equal(await app.restartTab(welcome), null)
+    welcome.canClose = async () => {
+        await recovery.saveTabs(app.tabs)
+        return true
+    }
+    await welcome.closeAndDisable()
+    assert.equal(storage.tabsRecovery, '[]')
+    assert.ok(await app.reopenLastTab() instanceof WelcomeTabComponent)
+    await app.closeWindow()
+    assert.equal(storage.tabsRecovery, '[]')
+})
+
+test('固定的欢迎页也能通过关闭并禁用按钮关闭和撤销', async () => {
+    const { app, config } = await fixture()
+    config.save = async () => {}
+    const welcome = app.openNewTabRaw({ type: WelcomeTabComponent })
+    app.pinTab(welcome)
+    await welcome.closeAndDisable()
+    assert.equal(config.store.enableWelcomeTab, false)
+    assert.equal(app.tabs.length, 0)
+    const restored = await app.reopenLastTab()
+    assert.ok(restored instanceof WelcomeTabComponent)
+    assert.equal(restored.pinned, true)
+})
+
+test('a failed undo recovery keeps the closed tab available for retry', async () => {
+    const { app, add, recovery } = await fixture()
+    await app.closeTab(add('retry me'))
+    const recoverTab = recovery.recoverTab.bind(recovery)
+    let attempts = 0
+    recovery.recoverTab = async token => ++attempts === 1 ? null : recoverTab(token)
+
+    assert.equal(await app.reopenLastTab(), null)
+    assert.equal((await app.reopenLastTab())?.title, 'retry me')
+    assert.equal(attempts, 2)
+    assert.equal(await app.reopenLastTab(), null)
+})
+
+test('concurrent undo requests restore each closed tab only once in reverse close order', async () => {
+    const { app, add } = await fixture()
+    await app.closeTab(add('first'))
+    await app.closeTab(add('second'))
+
+    const reopened = await Promise.all([app.reopenLastTab(), app.reopenLastTab(), app.reopenLastTab()])
+    assert.deepEqual(reopened.map(tab => tab?.title), ['second', 'first', undefined])
+    assert.equal(app.tabs.length, 2)
+    assert.equal(await app.reopenLastTab(), null)
+})
+
+test('undo leaves a newer close made during recovery at the top of the stack', async () => {
+    const { app, add, recovery } = await fixture()
+    await app.closeTab(add('older'))
+    const newer = add('newer')
+    const recoverTab = recovery.recoverTab.bind(recovery)
+    recovery.recoverTab = async token => {
+        recovery.recoverTab = recoverTab
+        await app.closeTab(newer)
+        return recoverTab(token)
+    }
+
+    assert.equal((await app.reopenLastTab())?.title, 'older')
+    assert.equal((await app.reopenLastTab())?.title, 'newer')
+    assert.equal(await app.reopenLastTab(), null)
+})
+
+test('历史已满时，撤销期间新增的关闭记录不会提前挤掉第一条', async () => {
+    const { app, add, recovery } = await fixture()
+    for (const title of 'abcde') {
+        await app.closeTab(add(title))
+    }
+    const recover = recovery.recoverTab.bind(recovery)
+    recovery.recoverTab = async token => {
+        recovery.recoverTab = recover
+        await app.closeTab(add('f'))
+        return recover(token)
+    }
+    for (const title of 'efdcba') {
+        assert.equal((await app.reopenLastTab())?.title, title)
+    }
+    assert.equal(await app.reopenLastTab(), null)
+})
+
+test('undo preserves the original history order when tab creation throws', async () => {
+    const { app, add } = await fixture()
+    await app.closeTab(add('first'))
+    await app.closeTab(add('second'))
+    const create = app.tabsService.create
+    app.tabsService.create = () => { throw new Error('creation failed') }
+
+    await assert.rejects(app.reopenLastTab(), /creation failed/)
+    app.tabsService.create = create
+    assert.equal((await app.reopenLastTab())?.title, 'second')
+    assert.equal((await app.reopenLastTab())?.title, 'first')
+    assert.equal(await app.reopenLastTab(), null)
+})
+
+test('adopting an entire split does not emit tabClosed for the moved wrapper', async () => {
+    const { app, split } = await fixture()
+    const target = await split('target')
+    const source = await split('source one', 'source two')
+    const panes = [...target.getAllTabs(), ...source.getAllTabs()]
+    const adopted = [], removed = [], destroyed = []
+    const closed = []
+    target.tabAdopted$.subscribe(tab => adopted.push(tab))
+    app.tabRemoved$.subscribe(tab => removed.push(tab))
+    source.destroyed$.subscribe(() => destroyed.push(source))
+    for (const pane of panes) {
+        pane.destroyed$.subscribe(() => destroyed.push(pane))
+    }
+    app.tabClosed$.subscribe(tab => closed.push(tab))
+
+    target.onTabDropped(source, { type: 'relative', relativeTo: target.getAllTabs()[0], side: 'r' })
+    await flush()
+
+    assert.deepEqual(closed, [])
+    assert.deepEqual(adopted, [source])
+    assert.deepEqual(removed, [source])
+    assert.equal(destroyed.length, 1)
+    assert.equal(destroyed[0], source)
+    assert.deepEqual(app.tabs, [target])
+    assert.deepEqual(target.getAllTabs(), panes)
+    assert.ok(panes.every(tab => tab.parent === target))
+    assert.equal(await app.reopenLastTab(), null)
+
+    await app.closeTab(target)
+    assert.deepEqual(removed, [source, target])
+    assert.deepEqual(closed, [target])
+    assert.deepEqual(destroyed, [source, ...panes])
+})
+
 test('dragging the only pane reorders the original tab without closing or losing its metadata', async () => {
     const { app, add, split, host, config } = await fixture()
     config.store.appearance.lastTabClosesWindow = true
@@ -565,6 +745,25 @@ test('handoff waits for the destination, blocks duplicate/close requests and ret
     assert.deepEqual(app.tabs, [other])
 })
 
+test('跨窗口多次往返后，标题只更新一次，关闭时不重复释放已归还的会话', async () => {
+    const { app, hostApp, host, split } = await fixture()
+    const tab = await split('one')
+    const released = []
+    hostApp.releaseDetachedTab = id => released.push(id)
+    for (const id of ['first', 'second']) {
+        app.releaseTab(tab, id, async () => true)
+        hostApp.detachedSessionWindowClosed$.next(id)
+        await flush()
+        assert.equal(app.activeTab, tab)
+    }
+    const titles = []
+    host.setTitle = title => titles.push(title)
+    tab.setTitle('updated')
+    assert.deepEqual(titles, ['updated'])
+    await app.closeTab(tab)
+    assert.deepEqual(released, [])
+})
+
 test('tab handoff commits and releases the source only after target attach acknowledgement', async () => {
     const tab = { prepareSessionHandoff: async () => ({
         terminalState: 'screen', isAlive: () => true, attached: false, committed: false, cancelled: false,
@@ -602,6 +801,35 @@ test('failed tab handoff cancels without releasing the source session', async ()
     assert.equal(cancelled, true)
     assert.equal(committed, false)
     assert.equal(app.released, false)
+})
+
+test('目标接受后源分屏发生变化，撤销交接并释放主进程引用', async () => {
+    const { app, split, hostApp } = await fixture()
+    const tab = await split('source')
+    const [pane] = tab.getAllTabs()
+    let cancelled = 0
+    let launchId
+    const releases = []
+    pane.prepareSessionHandoff = async () => ({
+        terminalState: '', isAlive: () => true, async attach () {},
+        commit () { assert.fail('不应提交旧布局') }, cancel () { cancelled++ },
+    })
+    pane.restoreSessionHandoff = async () => {}
+    hostApp.releaseDetachedTab = id => releases.push(id)
+    hostApp.openDetachedTab = async (launch, attach) => {
+        launchId = launch.handoffId
+        const { port1, port2 } = new MessageChannel()
+        await attach(port1)
+        port1.close()
+        port2.close()
+        await tab.addTab(new pane.constructor('another'), pane, 'r')
+        return true
+    }
+    assert.equal(await app.tearOffTab(tab), false)
+    assert.equal(cancelled, 1)
+    assert.deepEqual(releases, [launchId])
+    assert.deepEqual(tab.getAllTabs().map(child => child.title), ['source', 'another'])
+    assert.equal(app.activeTab, tab)
 })
 
 test('split drop zones replay an ongoing drag only after Angular sets the inputs', () => {
@@ -677,11 +905,41 @@ test('split handoff preserves every pane and transfers a dedicated channel per l
     channels.port2.close()
 })
 
+test('分屏全员确认后有窗格缓冲超限，不提前释放任何源视图', async t => {
+    const { prepareHandoff } = load('../../tabby-terminal/src/api/detachedSession', { '../session': { BaseSession: class {} } })
+    const { app, split, hostApp } = await fixture()
+    const tab = await split('left', 'right')
+    const sessions = tab.getAllTabs().map(() => ({
+        open: true, binaryOutput$: new rx.Subject(), destroyed$: new rx.Subject(), supportsWorkingDirectory: () => false,
+    }))
+    const released = []
+    tab.getAllTabs().forEach((pane, i) => {
+        pane.prepareSessionHandoff = () => prepareHandoff(sessions[i], async () => '', () => released.push(i), () => {})
+        pane.restoreSessionHandoff = async () => {}
+    })
+    hostApp.openDetachedTab = async (_launch, attach) => {
+        const { port1, port2 } = new MessageChannel()
+        t.after(() => { port1.close(); port2.close() })
+        port2.on('message', ({ sessionId, message }) => {
+            if (message.type === 'state') {
+                port2.postMessage({ sessionId, message: { type: 'attached' } })
+            }
+        })
+        await attach(port1)
+        sessions[1].binaryOutput$.next(Buffer.alloc(8 * 1024 * 1024 + 1))
+        return true
+    }
+    assert.equal(await app.tearOffTab(tab), false)
+    assert.deepEqual(released, [])
+    assert.equal(app.activeTab, tab)
+    assert.ok(sessions.every(session => session.open && !session.binaryOutput$.observed))
+})
+
 test('returning a split restores surviving sessions when another pane has exited', async () => {
     const { app, split, hostApp } = await fixture()
     const tab = await split('left', 'right')
     const panes = tab.getAllTabs()
-    const alive = [false, true]
+    const alive = [true, true]
     const restored = [0, 0]
     panes.forEach((pane, index) => {
         pane.prepareSessionHandoff = async () => ({
@@ -699,6 +957,7 @@ test('returning a split restores surviving sessions when another pane has exited
     }
     await app.tearOffTab(tab)
     const [handoffId] = app.detachedOwners.keys()
+    alive[0] = false
     hostApp.detachedSessionWindowClosed$.next(handoffId)
     await flush()
     assert.deepEqual(restored, [0, 1])
@@ -736,6 +995,34 @@ test('existing-window handoff failure policy reaches recovered split panes', asy
     assert.equal(owner.getAllTabs()[0].sessionHandoffSessionId, 'pane-id')
 })
 
+test('分屏拆开后在新标签重组，仍按原会话顺序直接归还', async () => {
+    const { app, split, hostApp } = await fixture()
+    const owner = await split('placeholder')
+    owner.sessionHandoffId = 'original'
+    owner.sessionHandoffSessions = ['left', 'right'].map(id => ({ id, terminalState: '', port: {} }))
+    await owner.recoverContainer(owner.root, {
+        orientation: 'h', ratios: [0.5, 0.5],
+        children: [0, 1].map(sessionHandoffIndex => ({ type: 'pane', sessionHandoffIndex })),
+    })
+    const [regrouped] = app.explodeTab(owner)
+    await regrouped.ngAfterViewInit()
+    regrouped.onTabDropped(owner, { type: 'relative', relativeTo: regrouped.getAllTabs()[0], side: 'r' })
+    await flush()
+    for (const pane of regrouped.getAllTabs()) {
+        Object.assign(pane, {
+            prepareSessionReturn: async () => true, cancelSessionReturn () {}, async returnSessionToOwner () {},
+            async prepareSessionHandoff () { assert.fail('不应再次创建代理') }, async restoreSessionHandoff () {},
+        })
+    }
+    let order
+    hostApp.beginTabReturn = async (id, sessions, target, metadata) => {
+        order = metadata.split.order
+        return true
+    }
+    assert.equal(await app.tearOffTab(regrouped, undefined, { targetId: 5, point: { x: 1, y: 2 } }), true)
+    assert.deepEqual(order, [1, 0])
+})
+
 test('existing-window handoff is rejected when its recovery provider is unavailable', async () => {
     const { hostApp } = await fixture()
     hostApp.incomingDetachedTab$.next({ targetId: 42, handoffId: 'missing-provider', recoveryToken: { type: 'unknown' } })
@@ -756,6 +1043,57 @@ test('returning a resized split preserves the new pane order, ratios, focus and 
     assert.deepEqual(original.root.ratios, [0.3, 0.7])
     assert.equal(original.getFocusedTab(), b)
     assert.equal(original.getMaximizedTab(), b)
+})
+
+test('非法返回布局不会替换原树或更改窗格、焦点和最大化状态', async () => {
+    const { split } = await fixture()
+    const owner = await split('a', 'b')
+    const [a] = owner.getAllTabs()
+    owner.root.ratios = [0.3, 0.7]
+    owner.focus(a)
+    owner.maximize(a)
+    const originalRoot = owner.root
+    const originalTabs = owner.getAllTabs()
+    const valid = { orientation: 'v', ratios: [0.5, 0.5], children: [0, 1] }
+    const cyclic = { ...valid, children: [0] }
+    cyclic.children.push(cyclic)
+    const invalid = [
+        null, cyclic,
+        { orientation: 'x', ratios: [0.5, 0.5], children: [0, 1] },
+        { orientation: 'h', ratios: [1], children: [0, 1] },
+        { orientation: 'h', ratios: [NaN, 1], children: [0, 1] },
+        { ...valid, ratios: [0, 1] }, { ...valid, ratios: [-1, 2] }, { ...valid, ratios: [0.6, 0.6] },
+        { ...valid, ratios: [Infinity, 0.5] }, { ...valid, ratios: '12' }, { ...valid, ratios: Array(2) },
+        { ...valid, children: [0, null] }, { ...valid, children: [0, 0.5] }, { ...valid, children: [] },
+        { orientation: 'h', ratios: [0.5, 0.5], children: [0, 0] },
+        { orientation: 'h', ratios: [0.5, 0.5], children: [0, 2] },
+        { ...valid, children: [0, { ...valid, children: [1, 0] }] },
+    ]
+    for (const args of [
+        ...invalid.map(layout => [layout, [1, 0], 0, -1]),
+        ...[null, [0], [0, 0], [0, 2], ['0', 1], Array(2)].map(order => [valid, order, 0, 0]),
+        [valid, [0, 1], 2, -1], [valid, [0, 1], 0, -2], [valid, [0, 1], NaN, 0], [valid, [1, 0], 0, 0.5],
+    ]) {
+        owner.restoreHandoffLayout(...args)
+        assert.ok(owner.root === originalRoot)
+        assert.deepEqual(owner.getAllTabs(), originalTabs)
+        assert.deepEqual(owner.root.ratios, [0.3, 0.7])
+        assert.equal(owner.getFocusedTab(), a)
+        assert.equal(owner.getMaximizedTab(), a)
+    }
+})
+
+test('嵌套布局按返回顺序恢复，并接受未指定焦点或最大化窗格的 -1', async () => {
+    const { split } = await fixture()
+    const owner = await split('a', 'b', 'c')
+    const layout = { orientation: 'v', ratios: [0.4, 0.6], children: [0, {
+        orientation: 'h', ratios: [0.25, 0.75], children: [1, 2],
+    }] }
+    owner.restoreHandoffLayout(layout, [2, 0, 1], -1, -1)
+    assert.deepEqual(owner.getHandoffLayout(), layout)
+    assert.deepEqual(owner.getAllTabs().map(tab => tab.title), ['c', 'a', 'b'])
+    assert.equal(owner.getFocusedTab(), null)
+    assert.equal(owner.getMaximizedTab(), null)
 })
 
 test('returning a group to its owner cancels all panes together or closes only the empty proxy window', async () => {

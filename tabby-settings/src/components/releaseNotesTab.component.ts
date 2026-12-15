@@ -22,6 +22,7 @@ export class ReleaseNotesComponent extends BaseTabComponent {
     releases: Release[] = []
     lastPage = 0
     scrollTop = 0
+    private readonly loadingPages = new Set<number>()
 
     constructor (
         translate: TranslateService,
@@ -61,18 +62,26 @@ export class ReleaseNotesComponent extends BaseTabComponent {
     }
 
     async loadReleases (page) {
-        console.log('Loading releases page', page)
-        const response = await fetch(`https://api.github.com/repos/eugeny/tabby/releases?page=${page}`, {
-            headers: { Accept: 'application/vnd.github.v3+json' },
-        })
-        const releases = await response.json()
-        this.releases = this.releases.concat(releases.map(r => ({
-            name: r.name,
-            version: r.tag_name,
-            content: this.domSanitizer.sanitize(SecurityContext.HTML, marked(r.body)) ?? '',
-            date: new Date(r.created_at),
-        })))
-        this.lastPage = page
+        if (this.loadingPages.has(page)) {
+            return
+        }
+        this.loadingPages.add(page)
+        try {
+            console.log('Loading releases page', page)
+            const response = await fetch(`https://api.github.com/repos/eugeny/tabby/releases?page=${page}`, {
+                headers: { Accept: 'application/vnd.github.v3+json' },
+            })
+            const releases = await response.json()
+            this.releases = this.releases.concat(releases.map(r => ({
+                name: r.name,
+                version: r.tag_name,
+                content: this.domSanitizer.sanitize(SecurityContext.HTML, marked(r.body)) ?? '',
+                date: new Date(r.created_at),
+            })))
+            this.lastPage = page
+        } finally {
+            this.loadingPages.delete(page)
+        }
     }
 
     onScrolled () {
