@@ -118,7 +118,7 @@ export class TabDrag {
     private async capture (drag: Drag, rect?: Rectangle) {
         const zoom = drag.source.getZoomFactor()
         if (!rect || ![rect.x, rect.y, rect.width, rect.height].every(Number.isFinite) || rect.width <= 0 || rect.height <= 0) {
-            return
+            return undefined
         }
         // capturePage and BrowserWindow use DIP. Keep enough pixels for the highest-DPI display.
         const image = await drag.source.capturePage({
@@ -126,7 +126,7 @@ export class TabDrag {
             width: Math.ceil(rect.width * zoom), height: Math.ceil(rect.height * zoom),
         })
         if (this.drag !== drag || image.isEmpty()) {
-            return
+            return undefined
         }
         const scale = Math.max(...screen.getAllDisplays().map(display => display.scaleFactor))
         const size = rect.width / rect.height > 240 / 135 ? { width: Math.ceil(240 * scale) } : { height: Math.ceil(135 * scale) }
