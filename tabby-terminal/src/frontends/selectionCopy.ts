@@ -11,7 +11,10 @@ export class SelectionCopyState {
     }
 
     selectionChanged (hasSelection: boolean): boolean {
-        const shouldCopy = hasSelection && !this.suppressNextSelectionChange
+        if (!hasSelection) {
+            return false
+        }
+        const shouldCopy = !this.suppressNextSelectionChange
         this.suppressNextSelectionChange = false
         return shouldCopy
     }

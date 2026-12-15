@@ -3,17 +3,11 @@ import { describe, it } from 'node:test'
 import { SelectionCopyState } from '../src/frontends/selectionCopy.ts'
 
 describe('selection copy state', () => {
-    it('does not leave search suppression armed after an empty selection change', () => {
-        const state = new SelectionCopyState()
-        state.withSuppressedSelectionChanges(() => state.selectionChanged(false))
-
-        assert.equal(state.selectionChanged(true), true)
-    })
-
-    it('suppresses the selection created by search only', () => {
+    it('suppresses the search selection after clearing the previous selection', () => {
         const state = new SelectionCopyState()
         let shouldCopy = true
         state.withSuppressedSelectionChanges(() => {
+            assert.equal(state.selectionChanged(false), false)
             shouldCopy = state.selectionChanged(true)
         })
 
@@ -21,12 +15,10 @@ describe('selection copy state', () => {
         assert.equal(state.selectionChanged(true), true)
     })
 
-    it('does not leave suppression armed if search emits no selection change', () => {
+    it('does not leave suppression armed if search emits no event', () => {
         const state = new SelectionCopyState()
-        let searchCompleted = false
-        state.withSuppressedSelectionChanges(() => { searchCompleted = true })
+        state.withSuppressedSelectionChanges(() => undefined)
 
-        assert.equal(searchCompleted, true)
         assert.equal(state.selectionChanged(true), true)
     })
 
