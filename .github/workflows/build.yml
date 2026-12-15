@@ -14,6 +14,8 @@ jobs:
       uses: actions/setup-node@v4.4.0
       with:
         node-version: 22
+        cache: yarn
+        cache-dependency-path: '**/yarn.lock'
 
     - name: Install deps
       run: |
@@ -39,7 +41,6 @@ jobs:
 
   Linux-Build:
     runs-on: ${{matrix.os}}
-    needs: Lint
     strategy:
       matrix:
         include:
@@ -77,6 +78,8 @@ jobs:
       uses: actions/setup-node@v4.4.0
       with:
         node-version: 22
+        cache: yarn
+        cache-dependency-path: '**/yarn.lock'
 
     - name: Install FPM
       run: |
@@ -207,7 +210,6 @@ jobs:
 
   Windows-Build:
     runs-on: windows-2022
-    needs: Lint
     strategy:
       matrix:
         include:
@@ -289,6 +291,8 @@ jobs:
       uses: actions/setup-node@v4.4.0
       with:
         node-version: 22
+        cache: yarn
+        cache-dependency-path: '**/yarn.lock'
 
     - run: rustup target add ${{matrix.rust_triple}}
 
@@ -451,7 +455,7 @@ jobs:
         path: artifact-portable
 
   Release:
-    needs: [Linux-Build, Windows-Build]
+    needs: [Lint, Linux-Build, Windows-Build]
     if: github.repository == 'zhusha483611-glitch/tabby' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     permissions:
       contents: write
