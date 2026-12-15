@@ -26,10 +26,6 @@ jobs:
       run: |
         sudo apt-get update && sudo apt-get install -y libfontconfig1-dev libsecret-1-dev
         npm i -g yarn
-        cd app
-        yarn
-        cd ..
-        rm app/node_modules/.yarn-integrity
         yarn
 
     - name: Test SSH TERM
@@ -144,7 +140,7 @@ jobs:
       run: scripts/prepackage-plugins.mjs
 
     - name: Build packages (${{matrix.arch}})
-      run: scripts/build-linux.mjs
+      run: /usr/bin/time -v scripts/build-linux.mjs
       env:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         KEYGEN_TOKEN: ${{ secrets.KEYGEN_TOKEN }}
@@ -343,13 +339,23 @@ jobs:
         Copy-Item $built.FullName extras\UAC.exe -Force
         Get-Item extras\UAC.exe | Format-List FullName, Length, LastWriteTime
 
-    - name: Build
+    - name: Install global Yarn/node-gyp and dependencies
       shell: bash
       run: |
         npm i -g yarn node-gyp
         yarn --network-timeout 1000000
-        yarn run build
-        node scripts/prepackage-plugins.mjs
+      env:
+        ARCH: ${{matrix.arch}}
+
+    - name: Build
+      shell: bash
+      run: yarn run build
+      env:
+        ARCH: ${{matrix.arch}}
+
+    - name: Prepackage plugins
+      shell: bash
+      run: node scripts/prepackage-plugins.mjs
       env:
         ARCH: ${{matrix.arch}}
 
@@ -470,7 +476,7 @@ jobs:
 
   Docs:
     runs-on: ubuntu-latest
-    if: ${{ github.event_name == 'push' && github.actor != 'dependabot[bot]' }}
+    if: ${{ github.repository == 'Eugeny/tabby' && github.event_name == 'push' && github.actor != 'dependabot[bot]' }}
     steps:
     - name: Checkout
       uses: actions/checkout@v4
@@ -487,10 +493,6 @@ jobs:
     - name: Build docs
       run: |
         sudo apt update && sudo apt install libfontconfig1-dev
-        cd app
-        yarn
-        cd ..
-        rm app/node_modules/.yarn-integrity
         yarn
         yarn run build:typings
         yarn run docs
@@ -522,12 +524,12 @@ jobs:
       uses: actions/checkout@v4
 
     - name: Initialize CodeQL
-      uses: github/codeql-action/init@v2
+      uses: github/codeql-action/init@v3
       with:
         languages: ${{ matrix.language }}
 
     - name: Autobuild
-      uses: github/codeql-action/autobuild@v2
+      uses: github/codeql-action/autobuild@v3
 
     - name: Perform CodeQL Analysis
-      uses: github/codeql-action/analyze@v2
+      uses: github/codeql-action/analyze@v3
