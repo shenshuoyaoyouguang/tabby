@@ -1,8 +1,13 @@
-name: Package-Build
-on: [push, pull_request]
+name: CI
+on:
+  push:
+  pull_request:
+  schedule:
+    - cron: '26 7 * * 4'
 jobs:
   Lint:
     runs-on: ubuntu-24.04
+    if: ${{ github.event_name != 'schedule' }}
 
     steps:
     - name: Checkout
@@ -41,6 +46,7 @@ jobs:
 
   Linux-Build:
     runs-on: ${{matrix.os}}
+    if: ${{ github.event_name != 'schedule' }}
     strategy:
       matrix:
         include:
@@ -210,6 +216,7 @@ jobs:
 
   Windows-Build:
     runs-on: windows-2022
+    if: ${{ github.event_name != 'schedule' }}
     strategy:
       matrix:
         include:
@@ -460,3 +467,67 @@ jobs:
     permissions:
       contents: write
     uses: ./.github/workflows/release.yml
+
+  Docs:
+    runs-on: ubuntu-latest
+    if: ${{ github.event_name == 'push' && github.actor != 'dependabot[bot]' }}
+    steps:
+    - name: Checkout
+      uses: actions/checkout@v4
+      with:
+        fetch-depth: 0
+
+    - name: Installing Node
+      uses: actions/setup-node@v4.4.0
+      with:
+        node-version: 22
+        cache: yarn
+        cache-dependency-path: '**/yarn.lock'
+
+    - name: Build docs
+      run: |
+        sudo apt update && sudo apt install libfontconfig1-dev
+        cd app
+        yarn
+        cd ..
+        rm app/node_modules/.yarn-integrity
+        yarn
+        yarn run build:typings
+        yarn run docs
+      env:
+        DOCS_PRIVATE_KEY: ${{ secrets.DOCS_PRIVATE_KEY }}
+
+    - uses: FirebaseExtended/action-hosting-deploy@e2eda2e106cfa35cdbcf4ac9ddaf6c4756df2c8c # v0
+      if: github.repository == 'Eugeny/tabby'
+      with:
+        repoToken: '${{ secrets.GITHUB_TOKEN }}'
+        firebaseServiceAccount: '${{ secrets.FIREBASE_SERVICE_ACCOUNT_TABBY_DOCS }}'
+        channelId: live
+        projectId: tabby-docs
+
+  Analyze:
+    name: CodeQL Analyze
+    runs-on: ubuntu-latest
+    if: ${{ github.event_name == 'schedule' || (github.event_name == 'push' && github.ref == 'refs/heads/master') || (github.event_name == 'pull_request' && github.base_ref == 'master') }}
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
+    strategy:
+      fail-fast: false
+      matrix:
+        language: ['javascript']
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@v4
+
+    - name: Initialize CodeQL
+      uses: github/codeql-action/init@v2
+      with:
+        languages: ${{ matrix.language }}
+
+    - name: Autobuild
+      uses: github/codeql-action/autobuild@v2
+
+    - name: Perform CodeQL Analysis
+      uses: github/codeql-action/analyze@v2

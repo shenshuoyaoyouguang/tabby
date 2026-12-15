@@ -9,7 +9,7 @@ const configs = [
     '../app/webpack.config.mjs',
     ...vars.allPackages.map(x => `../${x}/webpack.config.mjs`),
 ];
-const concurrency = 2
+const concurrency = 2;
 
 (async () => {
     try {
