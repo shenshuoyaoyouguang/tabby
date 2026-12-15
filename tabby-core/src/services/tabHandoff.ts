@@ -4,6 +4,11 @@ import { TabRecoveryService } from './tabRecovery.service'
 import { HostAppService, createSessionHandoffPort } from '../api/hostApp'
 
 interface HandoffTab extends BaseTabComponent {
+    sessionHandoffId?: string
+    sessionHandoffSessionId?: string
+    prepareSessionReturn?: () => Promise<boolean>
+    cancelSessionReturn?: () => void
+    returnSessionToOwner?: (merging: boolean) => Promise<void>
     prepareSessionHandoff?: () => Promise<HandoffSession>
     restoreSessionHandoff: (state: string, resume?: () => { state: string, output: Buffer[] }) => Promise<void>
 }
@@ -33,6 +38,9 @@ export class TabHandoff {
     ) { }
 
     canTearOffTab (tab: BaseTabComponent): boolean {
+        if (tab.getHandoffToken) {
+            return true
+        }
         const sessions = tab instanceof SplitTabComponent ? tab.getAllTabs() : [tab]
         return sessions.length > 0 && sessions.every(session =>
             typeof (session as HandoffTab).prepareSessionHandoff === 'function' &&
@@ -44,11 +52,66 @@ export class TabHandoff {
             return false
         }
         const sessionTabs = (tab instanceof SplitTabComponent ? tab.getAllTabs() : [tab]) as HandoffTab[]
+        const panes: BaseTabComponent[] = sessionTabs
+        const focused = tab instanceof SplitTabComponent ? tab.getFocusedTab() : null
+        const maximized = tab instanceof SplitTabComponent ? tab.getMaximizedTab() : null
+        const focusedPane = focused ? panes.indexOf(focused) : -1
+        const maximizedPane = maximized ? panes.indexOf(maximized) : -1
         const ownerStillPresent = () => this.app.tabs.includes(tab) &&
             (!(tab instanceof SplitTabComponent) || tab.getAllTabs().length === sessionTabs.length && tab.getAllTabs().every((session, i) => session === sessionTabs[i]))
         const id = `tab-${Date.now()}-${Math.random().toString(36).slice(2)}`
         const handoffs: HandoffSession[] = []
         try {
+            if (tab.getHandoffToken) {
+                const recoveryToken = await this.recovery.getHandoffToken(tab)
+                if (!recoveryToken || !ownerStillPresent()) {
+                    return false
+                }
+                const opened = await this.hostApp.openDetachedTab({
+                    handoffId: id, recoveryToken, viewOnly: true, terminalState: '', position, ...target,
+                }, port => new Promise<void>((resolve, reject) => {
+                    port.onmessage = event => {
+                        port.close()
+                        if (event.data === 'attached') {
+                            resolve()
+                        } else {
+                            reject(new Error('View handoff rejected'))
+                        }
+                    }
+                }))
+                if (opened) {
+                    this.hostApp.releaseDetachedTab(id)
+                    tab.destroy()
+                }
+                return opened
+            }
+            // Returning an intact group directly avoids creating an A -> B -> A proxy chain.
+            const previous = sessionTabs[0].sessionHandoffId
+            if (target && previous && sessionTabs.every(pane => pane.sessionHandoffId === previous && pane.sessionHandoffSessionId &&
+                pane.prepareSessionReturn && pane.cancelSessionReturn && pane.returnSessionToOwner)) {
+                const sessionIds = sessionTabs.map(pane => pane.sessionHandoffSessionId!)
+                const returning = await this.hostApp.beginTabReturn(previous, sessionIds, target, {
+                    tabTitle: tab.title, tabCustomTitle: tab.customTitle, tabPinned: tab.pinned,
+                    tabColor: tab.color, tabIcon: tab.icon,
+                    split: tab instanceof SplitTabComponent ? {
+                        layout: tab.getHandoffLayout(), focused: focusedPane, maximized: maximizedPane,
+                        order: sessionIds.map(sessionId => tab.sessionHandoffSessions?.findIndex(session => session.id === sessionId) ?? -1),
+                    } : undefined,
+                })
+                if (returning) {
+                    const ready = await Promise.all(sessionTabs.map(pane => pane.prepareSessionReturn!().catch(() => false)))
+                    if (!ownerStillPresent() || !ready.every(Boolean)) {
+                        sessionTabs.forEach(pane => pane.cancelSessionReturn!())
+                        this.hostApp.cancelTabReturn(previous)
+                        return false
+                    }
+                    await Promise.all(sessionTabs.map(pane => pane.returnSessionToOwner!(true)))
+                    if (ownerStillPresent()) {
+                        tab.destroy()
+                    }
+                    return true
+                }
+            }
             for (const session of sessionTabs) {
                 handoffs.push(await session.prepareSessionHandoff!())
             }
@@ -62,6 +125,10 @@ export class TabHandoff {
                 return false
             }
             const recoveryToken = annotateSessionIndices(token, { value: 0 })
+            if (tab instanceof SplitTabComponent) {
+                recoveryToken.focusedPane = focusedPane
+                recoveryToken.maximizedPane = maximizedPane
+            }
             const sessions = handoffs.map((handoff, index) => ({ id: `${id}-${index}`, terminalState: handoff.terminalState }))
             const opened = await this.hostApp.openDetachedTab({
                 handoffId: id,

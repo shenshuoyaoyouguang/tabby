@@ -37,7 +37,14 @@ export class TabRecoveryService {
     }
 
     async getFullRecoveryToken (tab: BaseTabComponent, options?: GetRecoveryTokenOptions): Promise<RecoveryToken|null> {
-        const token = await tab.getRecoveryToken(options)
+        return this.withTabMetadata(tab, await tab.getRecoveryToken(options))
+    }
+
+    async getHandoffToken (tab: BaseTabComponent): Promise<RecoveryToken|null> {
+        return tab.getHandoffToken ? this.withTabMetadata(tab, await tab.getHandoffToken()) : this.getFullRecoveryToken(tab)
+    }
+
+    private withTabMetadata (tab: BaseTabComponent, token: RecoveryToken|null): RecoveryToken|null {
         if (token) {
             token.tabTitle = tab.title
             token.tabCustomTitle = tab.customTitle

@@ -38,13 +38,16 @@ function fixture () {
                 id,
                 isDestroyed: () => false,
                 getZoomFactor: () => 1.5,
+                getTitle: () => 'Shell <1> & Tabby',
                 capturePage: async rect => { captures.push(rect); return image },
                 send: (...args) => sent.push(args),
             }),
             isVisible: () => true,
             isMinimized: () => false,
             isMaximized: () => false,
-            setPosition: (...args) => moves.push(args),
+            unmaximize: () => moves.push('unmaximize'),
+            setBounds: bounds => moves.push(bounds),
+            getNormalBounds: () => ({ x, y: 0, width: 600, height: 700 }),
             getBounds: () => ({ x, y: 0, width: 600, height: 700 }),
             getContentBounds: () => ({ x, y: 20 }),
         }
@@ -57,7 +60,8 @@ function fixture () {
         ignoresMouse = false
         constructor (public options) { previews.push(this) }
         setIgnoreMouseEvents (ignore) { this.ignoresMouse = ignore }
-        async loadURL () { return true }
+        html = ''
+        async loadURL (url) { this.html = decodeURIComponent(url) }
         setPosition (...args) { moves.push(args) }
         isDestroyed () { return this.destroyed }
         isVisible () { return this.visible }
@@ -72,7 +76,8 @@ function fixture () {
     const sender = windows[0].webContents
     const emit = (event, ...args) => ipcMain.emit('app:tab-drag-' + event, { sender }, ...args)
     const start = () => emit('start', { x: 10, y: 50, width: 800, height: 400 })
-    return { controller, sender, cursor, emit, start, previews, moves, captures, thumbnailSizes, sent, windows }
+    return { controller, sender, cursor, emit, start, previews, moves, captures, thumbnailSizes, sent, windows,
+        detachedBounds: bindings.detachedBounds, screen, BrowserWindow }
 }
 
 test('existing window receives CSS coordinates, including negative screen origin, frame and page zoom', () => {
@@ -89,7 +94,23 @@ test('invalid drops cancel and only-tab desktop drop repositions the original wi
     }
     assert.deepEqual(moves, [])
     assert.equal(controller.drop(sender, { x: 800, y: 100 }, true), null)
-    assert.deepEqual(moves, [[760, 80]])
+    assert.deepEqual(moves, [{ x: 400, y: 80, width: 600, height: 700 }])
+})
+
+test('detachment and maximized only-tab moves fit normal bounds to the target work area', () => {
+    const { controller, sender, moves, windows, screen, detachedBounds } = fixture()
+    const workArea = { x: -1600, y: -960, width: 1200, height: 900 }
+    screen.getDisplayNearestPoint = () => ({ workArea })
+    windows[0].isMaximized = () => true
+    windows[0].getBounds = () => workArea
+    assert.deepEqual(detachedBounds(sender, { x: -1599, y: -959 }), { x: -1600, y: -960, width: 600, height: 700 })
+    const point = { x: -401, y: -61 }
+    const bounds = detachedBounds(sender, point)
+    assert.deepEqual(bounds, { x: -1000, y: -760, width: 600, height: 700 })
+    assert.equal(controller.drop(sender, point, true), null)
+    assert.deepEqual(moves, ['unmaximize', bounds])
+    windows[0].getNormalBounds = () => ({ x: 0, y: 0, width: 1600, height: 1200 })
+    assert.deepEqual(detachedBounds(sender, point), workArea)
 })
 
 test('a release beyond the tab bar but inside the source window can still detach', () => {
@@ -107,9 +128,12 @@ test('preview is non-interactive, scales the snapshot and clears hover on cancel
     assert.deepEqual(captures, [{ x: 15, y: 75, width: 1200, height: 600 }])
     assert.deepEqual(thumbnailSizes, [{ width: 480, quality: 'best' }])
     const [preview] = previews
+    assert.match(preview.html, /Shell &lt;1&gt; &amp; Tabby/)
+    assert.match(preview.html, /data:image\/png/)
     assert.equal(preview.options.focusable, false)
     assert.ok(preview.ignoresMouse && preview.visible)
-    assert.deepEqual(moves[0], [-800, 90])
+    emit('move', true) // setPosition can itself trigger a synthetic mousemove on X11.
+    assert.deepEqual(moves, [[-800, 90]])
     assert.deepEqual(sent[0], ['host:tab-drag-over', { x: 100, y: 60 }])
     emit('move', false)
     assert.equal(preview.visible, false)
@@ -118,6 +142,33 @@ test('preview is non-interactive, scales the snapshot and clears hover on cancel
     emit('end')
     assert.ok(preview.destroyed)
     assert.deepEqual(sent.at(-1), ['host:tab-drag-over', null])
+})
+
+test('failed captures still show a click-through title', async () => {
+    const { start, emit, sender, previews } = fixture()
+    sender.capturePage = async () => { throw new Error('capture failed') }
+    start()
+    emit('move', true)
+    await flush()
+    const [preview] = previews
+    assert.ok(preview.visible && preview.ignoresMouse)
+    assert.match(preview.html, /Shell &lt;1&gt; &amp; Tabby/)
+    assert.doesNotMatch(preview.html, /<img/)
+    emit('end')
+    assert.ok(preview.destroyed)
+})
+
+test('a preview cancelled during loading never reappears', async () => {
+    const { start, emit, previews, BrowserWindow } = fixture()
+    let finish: () => void
+    BrowserWindow.prototype.loadURL = () => new Promise<void>(resolve => { finish = resolve })
+    start()
+    emit('move', true)
+    await flush()
+    emit('end')
+    finish!()
+    await flush()
+    assert.ok(previews[0].destroyed && !previews[0].visible)
 })
 
 test('late captures and crashed renderers cannot leave a preview behind', async () => {

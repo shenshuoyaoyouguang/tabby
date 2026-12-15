@@ -2,7 +2,7 @@
 import { marker as _ } from '@biesbjerg/ngx-translate-extract-marker'
 import * as yaml from 'js-yaml'
 import { debounce } from 'utils-decorators/dist/esm/debounce/debounce'
-import { Component, Inject, Input, HostBinding, Injector } from '@angular/core'
+import { Component, Inject, Injectable, Input, HostBinding, Injector } from '@angular/core'
 import {
     ConfigService,
     BaseTabComponent,
@@ -15,6 +15,8 @@ import {
     AppService,
     LocaleService,
     TranslateService,
+    RecoveryToken,
+    TabRecoveryProvider,
 } from 'tabby-core'
 
 import { SettingsTabProvider } from '../api'
@@ -33,6 +35,7 @@ export class SettingsTabComponent extends BaseTabComponent {
     Platform = Platform
     configDefaults: any
     configFile: string
+    private savedConfigFile: string
     isShellIntegrationInstalled = false
     checkingForUpdate = false
     updateAvailable = false
@@ -62,7 +65,11 @@ export class SettingsTabComponent extends BaseTabComponent {
         this.configDefaults = yaml.dump(config.getDefaults())
 
         const onConfigChange = () => {
-            this.configFile = config.readRaw()
+            const raw = config.readRaw()
+            if (this.configFile === this.savedConfigFile) {
+                this.configFile = raw
+            }
+            this.savedConfigFile = raw
             this.padWindowControls = hostApp.platform === Platform.macOS
                 && config.store.appearance.tabsLocation !== 'top'
         }
@@ -102,6 +109,7 @@ export class SettingsTabComponent extends BaseTabComponent {
 
     saveConfigFile () {
         if (this.isConfigFileValid()) {
+            this.savedConfigFile = this.configFile
             this.config.writeRaw(this.configFile)
         }
     }
@@ -125,9 +133,43 @@ export class SettingsTabComponent extends BaseTabComponent {
         this.checkingForUpdate = false
     }
 
+    async getHandoffToken (): Promise<SettingsHandoffToken> {
+        return {
+            type: 'settings-handoff',
+            activeTab: this.activeTab,
+            showConfigDefaults: this.showConfigDefaults,
+            configFile: this.configFile === this.savedConfigFile ? undefined : this.configFile,
+        }
+    }
+
     showReleaseNotes () {
         this.app.openNewTabRaw({
             type: ReleaseNotesComponent,
         })
+    }
+}
+
+interface SettingsHandoffToken extends RecoveryToken {
+    type: 'settings-handoff'
+    activeTab?: string
+    showConfigDefaults: boolean
+    configFile?: string
+}
+
+@Injectable()
+export class SettingsTabRecoveryProvider extends TabRecoveryProvider<SettingsTabComponent> {
+    async applicableTo (token: RecoveryToken) {
+        return token.type === 'settings-handoff'
+    }
+
+    async recover ({ activeTab, showConfigDefaults, configFile }: SettingsHandoffToken) {
+        return {
+            type: SettingsTabComponent,
+            inputs: {
+                activeTab,
+                showConfigDefaults,
+                ...(configFile !== undefined ? { configFile } : {}),
+            },
+        }
     }
 }

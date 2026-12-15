@@ -498,15 +498,29 @@ export class BaseTerminalTabComponent<P extends BaseTerminalProfile> extends Bas
         })
     }
 
-    async returnSessionToOwner (): Promise<void> {
+    private snapshotForReturn (): (() => Promise<string>)|undefined {
+        const frontend = this.frontend
+        return frontend ? () => this.frontendWriteLock.then(() => frontend.saveStateForHandoff()) : undefined
+    }
+
+    async prepareSessionReturn (): Promise<boolean> {
+        return this.session instanceof DetachedTerminalSession && this.session.prepareReturn(this.snapshotForReturn())
+    }
+
+    cancelSessionReturn (): void {
         if (this.session instanceof DetachedTerminalSession) {
-            let returned = !this.session.open
-            if (this.session.open) {
-                const frontend = this.frontend
-                returned = await this.session.returnToOwner(frontend
-                    ? () => this.frontendWriteLock.then(() => frontend.saveStateForHandoff())
-                    : undefined)
+            this.session.cancelReturn()
+        }
+    }
+
+    async returnSessionToOwner (prepared = false): Promise<void> {
+        if (this.session instanceof DetachedTerminalSession) {
+            if (prepared) {
+                // A returned proxy closes locally. Skip normal shell-exit actions during a move.
+                this.detachSessionHandlers()
+                await this.session.commitReturn()
             }
+            const returned = !this.session.open || await this.session.returnToOwner(this.snapshotForReturn())
             if (returned && this.sessionHandoffId && this.sessionHandoffSessionId) {
                 this.hostApp.returnDetachedSession(this.sessionHandoffId, this.sessionHandoffSessionId)
             }

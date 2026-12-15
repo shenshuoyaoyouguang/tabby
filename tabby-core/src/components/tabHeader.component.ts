@@ -28,8 +28,7 @@ export class TabHeaderComponent extends BaseComponent {
     @Input() tab: BaseTabComponent
     @Input() progress: TabProgress
     Platform = Platform
-    private pressedAt?: number
-    private drag?: 'move'|'detach'|'cancel'
+    private drag?: 'move'|'candidate'|'detach'|'cancel'
     private dragListeners?: AbortController
     private previewBody?: HTMLElement
 
@@ -70,35 +69,35 @@ export class TabHeaderComponent extends BaseComponent {
     }
 
     onTabDragStart ({ event, source }: CdkDragStart) {
-        const held = this.pressedAt !== undefined && event.timeStamp - this.pressedAt >= 200
-        this.pressedAt = undefined
+        this.drag = 'move'
         this.dragListeners = new AbortController()
         const options = { signal: this.dragListeners.signal }
-        if ('clientX' in event && held && this.app.canTearOffTab(this.tab)) {
-            this.drag = 'detach'
-            // CDK has moved the real header to document.body and left its clone in the bar.
+        this.app.emitTabDragStarted(this.tab)
+        if ('clientX' in event && this.hostApp.platform !== Platform.Web && this.app.canTearOffTab(this.tab)) {
+            this.drag = 'candidate'
+            // The placeholder can move into a split zone. Keep the original bar throughout the drag.
             const bar = source.getPlaceholderElement().closest('.tab-bar')
             const preview = source.getRootElement().ownerDocument.querySelector<HTMLElement>('tab-header.cdk-drag-preview')
-            const root: HTMLElement = (this.tab.hostView as EmbeddedViewRef<any>).rootNodes[0]
-            this.previewBody = root.closest('tab-body') ?? undefined
-            // Show the actual dragged terminal without changing selection, focus or MRU.
-            this.previewBody?.classList.add('tab-drag-preview')
-            const screen = root.querySelector('.xterm-screen') ?? root
-            const { x, y, width, height } = screen.getBoundingClientRect()
-            this.hostApp.startTabDrag({ x, y, width, height }, this.tab.customTitle || this.tab.title, this.app.tabs.length === 1)
             const move = (e: MouseEvent) => {
-                const bounds = bar?.getBoundingClientRect()
-                const outside = !!bounds && this.beyondBar(bounds, e.clientX, e.clientY)
-                if (preview) {
-                    preview.style.visibility = outside ? 'hidden' : ''
+                const outside = !!bar && this.beyondBar(bar.getBoundingClientRect(), e.clientX, e.clientY) && !this.overSplit(e.clientX, e.clientY)
+                if (outside && this.drag === 'candidate') {
+                    this.drag = 'detach'
+                    const root: HTMLElement = (this.tab.hostView as EmbeddedViewRef<any>).rootNodes[0]
+                    this.previewBody = root.closest('tab-body') ?? undefined
+                    this.previewBody?.classList.add('tab-drag-preview')
+                    const { x, y, width, height } = (root.querySelector('.xterm-screen') ?? root).getBoundingClientRect()
+                    this.hostApp.startTabDrag({ x, y, width, height }, this.tab.displayTitle, this.app.tabs.length === 1)
                 }
-                this.hostApp.moveTabDrag(outside)
+                if (this.drag === 'detach') {
+                    this.previewBody?.classList.toggle('tab-drag-preview', outside)
+                    if (preview) {
+                        preview.style.visibility = outside ? 'hidden' : ''
+                    }
+                    this.hostApp.moveTabDrag(outside)
+                }
             }
             move(event)
             window.addEventListener('mousemove', move, options)
-        } else {
-            this.drag = 'move'
-            this.app.emitTabDragStarted(this.tab)
         }
 
         const cancel = () => {
@@ -118,6 +117,10 @@ export class TabHeaderComponent extends BaseComponent {
         }, { ...options, capture: true })
     }
 
+    private overSplit (x: number, y: number): boolean {
+        return !!document.elementFromPoint(x, y)?.closest('split-tab-drop-zone.active .cdk-drop-list')
+    }
+
     private beyondBar (bar: DOMRect, x: number, y: number): boolean {
         return x <= bar.left - 20 || x >= bar.right + 20 || y <= bar.top - 20 || y >= bar.bottom + 20
     }
@@ -135,16 +138,23 @@ export class TabHeaderComponent extends BaseComponent {
 
     async onTabDragEnd ({ event, source, dropPoint }: CdkDragEnd) {
         const drag = this.drag
+        if (!drag) {
+            this.app.consumedTabDrops.add(event)
+            return
+        }
         // CDK emits ended before the list's dropped event, both carrying the same native event.
         const bar = source.getRootElement().closest('.tab-bar')?.getBoundingClientRect()
         const { x, y } = dropPoint
         const inBar = bar && x >= bar.left && x < bar.right && y >= bar.top && y < bar.bottom
         const mouse = event.type === 'mouseup' && 'button' in event && event.button === 0
+        // The final mouseup may cross the threshold without a preceding mousemove.
+        const detachable = drag === 'candidate' || drag === 'detach'
+        const split = detachable && !inBar && this.overSplit(x, y)
         const validRelease = mouse || drag === 'move' && event.type === 'touchend'
-        if (drag === 'cancel' || !bar || !validRelease || drag === 'detach' && !inBar) {
+        if (drag === 'cancel' || !bar || !validRelease || detachable && !inBar && !split) {
             this.app.consumedTabDrops.add(event)
         }
-        const dropping = drag === 'detach' && bar && mouse && this.beyondBar(bar, x, y) &&
+        const dropping = detachable && !!bar && !split && mouse && this.beyondBar(bar, x, y) &&
             Number.isFinite(event.screenX) && Number.isFinite(event.screenY) && this.app.canTearOffTab(this.tab)
         this.finishPreview(dropping)
         this.drag = undefined
@@ -173,7 +183,11 @@ export class TabHeaderComponent extends BaseComponent {
     }
 
     ngOnDestroy () {
-        this.finishPreview()
+        if (this.drag) {
+            this.finishPreview()
+            this.drag = undefined
+            this.app.emitTabDragEnded()
+        }
         super.ngOnDestroy()
     }
 
@@ -194,9 +208,6 @@ export class TabHeaderComponent extends BaseComponent {
     }
 
     @HostListener('mousedown', ['$event']) async onMouseDown ($event: MouseEvent) {
-        if ($event.button === 0) {
-            this.pressedAt = $event.timeStamp
-        }
         if ($event.which === 2) {
             $event.preventDefault()
         }

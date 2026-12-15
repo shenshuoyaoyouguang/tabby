@@ -1,5 +1,5 @@
 import { Injectable, NgZone, Injector } from '@angular/core'
-import { isWindowsBuild, WIN_BUILD_FLUENT_BG_SUPPORTED, HostAppService, Platform, CLIHandler, DetachedTabLaunch, TabDragDrop } from 'tabby-core'
+import { isWindowsBuild, WIN_BUILD_FLUENT_BG_SUPPORTED, HostAppService, Platform, CLIHandler, DetachedTabLaunch, TabDragDrop, TabReturn, TabDragPoint } from 'tabby-core'
 import { ElectronService } from '../services/electron.service'
 
 
@@ -44,6 +44,9 @@ export class ElectronHostAppService extends HostAppService {
         electron.ipcRenderer.on('host:detached-session-window-closed', (_event, handoffId: string) => {
             this.sourceHandoffs.get(handoffId)?.reject(new Error('Detached tab window was closed'))
             this.zone.run(() => this.detachedSessionWindowClosed.next(handoffId))
+        })
+        electron.ipcRenderer.on('host:tab-returned', (_event, returned: TabReturn) => {
+            this.zone.run(() => this.tabReturned.next(returned))
         })
         electron.ipcRenderer.on('host:detached-session-failed', (_event, handoffId: string) => {
             this.sourceHandoffs.get(handoffId)?.reject(new Error('Detached tab window closed before handoff completed'))
@@ -138,6 +141,14 @@ export class ElectronHostAppService extends HostAppService {
 
     releaseDetachedTab (handoffId: string): void {
         this.electron.ipcRenderer.send('app:detached-session-closed', handoffId)
+    }
+
+    async beginTabReturn (handoffId: string, sessionIds: string[], target: { targetId: number, point: TabDragPoint }, metadata: TabReturn['metadata']): Promise<boolean> {
+        return this.electron.ipcRenderer.invoke('app:begin-tab-return', handoffId, sessionIds, target, metadata)
+    }
+
+    cancelTabReturn (handoffId: string): void {
+        this.electron.ipcRenderer.send('app:cancel-tab-return', handoffId)
     }
 
     returnDetachedSession (handoffId: string, sessionId: string): void {

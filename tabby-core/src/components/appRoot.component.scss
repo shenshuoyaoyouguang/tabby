@@ -219,7 +219,8 @@ $tab-border-radius: 4px;
 
         left: -1000%;
 
-        &.tab-drag-preview {
+        &.tab-drag-preview:not(.content-tab-active) {
+            pointer-events: none;
             left: 0;
             z-index: 1;
         }

@@ -1,5 +1,5 @@
 .content
-    ul.nav-pills(ngbNav, #nav='ngbNav', [activeId]='activeTab', orientation='vertical')
+    ul.nav-pills(ngbNav, #nav='ngbNav', [(activeId)]='activeTab', orientation='vertical')
         li(ngbNavItem='application')
             a(ngbNavLink, draggable='false')
                 i.fas.fa-fw.fa-window-maximize.me-2

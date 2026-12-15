@@ -14,7 +14,7 @@ export { PlatformService, ClipboardContent, MessageBoxResult, MessageBoxOptions,
 export { MenuItemOptions } from './menu'
 export { BootstrapData, PluginInfo, BOOTSTRAP_DATA } from './mainProcess'
 export { HostWindowService } from './hostWindow'
-export { HostAppService, Platform, DetachedTabLaunch, TabDragPoint, TabDragDrop, createSessionHandoffPort } from './hostApp'
+export { HostAppService, Platform, DetachedTabLaunch, TabDragPoint, TabDragDrop, TabReturn, createSessionHandoffPort } from './hostApp'
 export { FileProvider } from './fileProvider'
 export { ProfileProvider, ConnectableProfileProvider, QuickConnectProfileProvider, Profile, ConnectableProfile, PartialProfile, ProfileSettingsComponent, ProfileGroup, PartialProfileGroup } from './profileProvider'
 export { PromptModalComponent } from '../components/promptModal.component'

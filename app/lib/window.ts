@@ -16,6 +16,7 @@ import { isWindowsBuild } from './windows'
 
 export interface WindowOptions {
     hidden?: boolean
+    initialBounds?: Rectangle
     detachedTab?: { handoffId: string, recoveryToken: any, terminalState: string, position?: { x: number, y: number } }
 }
 
@@ -58,9 +59,9 @@ export class Window {
         this.detachedTab = options.detachedTab
 
         this.windowConfig = new ElectronConfig({ name: 'window' })
-        this.windowBounds = this.windowConfig.get('windowBoundaries')
+        this.windowBounds = options.initialBounds ?? this.windowConfig.get('windowBoundaries')
 
-        const maximized = !options.detachedTab?.position && this.windowConfig.get('maximized')
+        const maximized = !options.initialBounds && this.windowConfig.get('maximized')
         const bwOptions: BrowserWindowConstructorOptions = {
             width: 800,
             height: 600,
@@ -91,13 +92,6 @@ export class Window {
                 bwOptions.x = closestDisplay.bounds.width / 2 - bwOptions.width! / 2
                 bwOptions.y = closestDisplay.bounds.height / 2 - bwOptions.height! / 2
             }
-        }
-
-        if (options.detachedTab?.position) {
-            const position = options.detachedTab.position
-            const display = screen.getDisplayNearestPoint(position)
-            bwOptions.x = Math.max(display.bounds.x, Math.min(position.x - 40, display.bounds.x + display.bounds.width - bwOptions.width!))
-            bwOptions.y = Math.max(display.bounds.y, Math.min(position.y - 20, display.bounds.y + display.bounds.height - bwOptions.height!))
         }
 
         if (this.configStore.appearance?.frame === 'native') {

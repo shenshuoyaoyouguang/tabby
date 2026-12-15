@@ -1,4 +1,4 @@
-import { app, ipcMain, Menu, Tray, shell, screen, globalShortcut, MenuItemConstructorOptions, WebContents, MessageChannelMain } from 'electron'
+import { app, ipcMain, Menu, Tray, shell, screen, globalShortcut, MenuItemConstructorOptions, WebContents, MessageChannelMain, Point } from 'electron'
 import promiseIpc from 'electron-promise-ipc'
 import * as remote from '@electron/remote/main'
 import { spawnSync } from 'child_process'
@@ -12,7 +12,7 @@ import { Window, WindowOptions } from './window'
 import { pluginManager } from './pluginManager'
 import { PTYManager } from './pty'
 import { logMainError } from './errors'
-import { TabDrag } from './tabDrag'
+import { TabDrag, detachedBounds } from './tabDrag'
 
 interface TabHandoff {
     source: Window
@@ -23,6 +23,7 @@ interface TabHandoff {
     ownedDestination: boolean
     expectedSessions: Set<string>
     returnedSessions: Set<string>
+    returning?: { point: Point, metadata: object }
     released: boolean
     closedSubscription?: { unsubscribe: () => void }
 }
@@ -45,10 +46,12 @@ export class Application {
         this.ptyManager.init(this)
         this.tabDrag = new TabDrag(() => this.windows)
 
-        ipcMain.handle('app:tab-drag-drop', (event, _position, onlyTab) => {
-            const result = this.tabDrag.drop(event.sender, screen.getCursorScreenPoint(), onlyTab)
-            this.tabDrag.endDrag(event.sender)
-            return result
+        ipcMain.handle('app:tab-drag-drop', (event, position, onlyTab) => {
+            try {
+                return this.tabDrag.drop(event.sender, position, onlyTab)
+            } finally {
+                this.tabDrag.endDrag(event.sender)
+            }
         })
 
         app.on('child-process-gone', (_event, details) => {
@@ -61,6 +64,24 @@ export class Application {
         ipcMain.handle('app:accept-detached-tab', async (event, handoffId: string) => this.acceptDetachedTab(event.sender, handoffId))
         ipcMain.on('app:reject-detached-tab', (event, handoffId: string) => this.rejectDetachedTab(event.sender, handoffId))
         ipcMain.on('app:detached-session-closed', (event, handoffId: string) => this.releaseTabHandoff(event.sender, handoffId))
+        ipcMain.handle('app:begin-tab-return', (event, id, sessions: string[], target, metadata) => {
+            const handoff = this.tabHandoffs.get(id)
+            if (!handoff?.accepted || !!handoff.returning || handoff.destination?.webContents !== event.sender ||
+                handoff.sourceContents.isDestroyed() || handoff.sourceContents.id !== target?.targetId ||
+                !Number.isFinite(target.point?.x) || !Number.isFinite(target.point?.y) || !metadata ||
+                !Array.isArray(sessions) || new Set(sessions).size !== handoff.expectedSessions.size ||
+                !sessions.every(session => handoff.expectedSessions.has(session))) {
+                return false
+            }
+            handoff.returning = { point: target.point, metadata }
+            return true
+        })
+        ipcMain.on('app:cancel-tab-return', (event, id: string) => {
+            const handoff = this.tabHandoffs.get(id)
+            if (handoff?.destination?.webContents === event.sender && handoff.returning) {
+                handoff.returning = undefined
+            }
+        })
         ipcMain.on('app:detached-session-returned', (event, handoffId: string, sessionId: string) => this.returnDetachedSession(event.sender, handoffId, sessionId))
         ipcMain.on('app:cancel-detached-tab', (event, handoffId: string) => this.cancelTabHandoff(event.sender, handoffId))
         ipcMain.handle('app:save-config', async (event, config) => {
@@ -153,6 +174,7 @@ export class Application {
     private async openDetachedTab (sourceContents: WebContents, data: any): Promise<boolean> {
         if (
             !data || typeof data.handoffId !== 'string' || data.handoffId.length > 128 ||
+            data.position && (!Number.isFinite(data.position.x) || !Number.isFinite(data.position.y)) ||
             !data.recoveryToken || typeof data.recoveryToken.type !== 'string' ||
             typeof data.terminalState !== 'string' || this.tabHandoffs.has(data.handoffId) || this.pendingTabHandoffs.has(data.handoffId)
         ) {
@@ -178,7 +200,10 @@ export class Application {
         }
         this.tabHandoffs.set(data.handoffId, handoff)
         try {
-            const ready = requestedTarget ? Promise.resolve(requestedTarget) : this.newWindow({ detachedTab: data })
+            const ready = requestedTarget ? Promise.resolve(requestedTarget) : this.newWindow({
+                detachedTab: data,
+                initialBounds: data.position && detachedBounds(sourceContents, data.position),
+            })
             const destination = requestedTarget ?? this.windows[this.windows.length - 1]!
             handoff.destination = destination
             handoff.closedSubscription = destination.closed$.subscribe(() => {
@@ -251,6 +276,7 @@ export class Application {
         const destinationContents = handoff.acceptingContents!
         const { port1, port2 } = new MessageChannelMain()
         handoff.source.acquireHandoff()
+        handoff.destination?.focus()
         handoff.accepted = true
         handoff.sourceContents.postMessage('host:tab-handoff-source', { handoffId }, [port1])
         destinationContents.postMessage('host:detached-session-port', { handoffId }, [port2])
@@ -274,6 +300,12 @@ export class Application {
         }
         handoff.returnedSessions.add(sessionId)
         if (handoff.returnedSessions.size === handoff.expectedSessions.size && !handoff.released) {
+            if (handoff.returning && !handoff.sourceContents.isDestroyed()) {
+                handoff.sourceContents.send('host:tab-returned', { handoffId, ...handoff.returning })
+                handoff.source.focus()
+                this.releaseTabHandoff(handoff.sourceContents, handoffId)
+                return
+            }
             handoff.released = true
             handoff.source.releaseHandoff()
         }

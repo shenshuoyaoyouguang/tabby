@@ -1,5 +1,6 @@
 import { Observable, Subject } from 'rxjs'
 import { Injector } from '@angular/core'
+import type { SplitHandoffLayout } from '../components/splitTab.component'
 import { Logger, LogService } from '../services/log.service'
 import type { DetachedTabLaunch, TabDragPoint } from './mainProcess'
 export type { DetachedTabLaunch, TabDragPoint } from './mainProcess'
@@ -9,6 +10,19 @@ export enum Platform {
     macOS = 'macOS',
     Windows = 'Windows',
     Web = 'Web',
+}
+
+export interface TabReturn {
+    handoffId: string
+    point: TabDragPoint
+    metadata: {
+        tabTitle: string
+        tabCustomTitle: string
+        tabPinned: boolean
+        tabColor: string|null
+        tabIcon: string|null
+        split?: { layout: SplitHandoffLayout, order: number[], focused: number, maximized: number }
+    }
 }
 
 export interface TabDragDrop {
@@ -64,6 +78,7 @@ export abstract class HostAppService {
     protected settingsUIRequest = new Subject<void>()
     protected configChangeBroadcast = new Subject<void>()
     protected detachedSessionWindowClosed = new Subject<string>()
+    protected tabReturned = new Subject<TabReturn>()
     protected tabDragOver = new Subject<TabDragPoint|null>()
     protected incomingDetachedTab = new Subject<DetachedTabLaunch>()
     protected logger: Logger
@@ -78,6 +93,7 @@ export abstract class HostAppService {
      */
     get configChangeBroadcast$ (): Observable<void> { return this.configChangeBroadcast }
     get detachedSessionWindowClosed$ (): Observable<string> { return this.detachedSessionWindowClosed }
+    get tabReturned$ (): Observable<TabReturn> { return this.tabReturned }
     get tabDragOver$ (): Observable<TabDragPoint|null> { return this.tabDragOver }
     get incomingDetachedTab$ (): Observable<DetachedTabLaunch> { return this.incomingDetachedTab }
 
@@ -91,6 +107,11 @@ export abstract class HostAppService {
 
     // eslint-disable-next-line @typescript-eslint/no-empty-function
     async openDetachedTab (_tab: DetachedTabLaunch, _onPort: (port: MessagePort) => Promise<void>): Promise<boolean> { return false }
+
+    async beginTabReturn (_handoffId: string, _sessionIds: string[], _target: { targetId: number, point: TabDragPoint }, _metadata: TabReturn['metadata']): Promise<boolean> { return false }
+
+    // eslint-disable-next-line @typescript-eslint/no-empty-function
+    cancelTabReturn (_handoffId: string): void { }
 
     async acceptDetachedTab (_handoffId: string): Promise<MessagePort> { throw new Error('Detached tabs are not supported') }
 

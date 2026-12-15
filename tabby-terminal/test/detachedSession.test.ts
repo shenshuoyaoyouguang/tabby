@@ -116,6 +116,33 @@ describe('cross-window terminal handoff', () => {
         assert.deepEqual(handoff.resume(), { state: 'returned screen', output: [Buffer.from('returning output')] })
     })
 
+    it('can cancel a pending merge, replay output and retry without restarting the owner', async () => {
+        const owner = new TestSession()
+        const handoff = await prepareHandoff(owner, async () => 'initial', () => {}, () => { void owner.destroy() })
+        const { port1, port2 } = new MessageChannel()
+        const view = new DetachedTerminalSession(logger, port2 as unknown as MessagePort)
+        const attached = handoff.attach(port1 as unknown as MessagePort)
+        await view.waitForState()
+        view.acknowledgeAttached()
+        await attached
+        handoff.commit()
+        const output: string[] = []
+        view.output$.subscribe(data => output.push(data))
+        assert.equal(await view.prepareReturn(async () => 'before rollback'), true)
+        owner.emit('buffered')
+        view.cancelReturn()
+        view.write(Buffer.from('after rollback'))
+        assert.equal(await view.getWorkingDirectory(), '/tmp')
+        assert.deepEqual(output, ['buffered'])
+        assert.deepEqual(owner.writes, [Buffer.from('after rollback')])
+        assert.equal(await view.prepareReturn(async () => 'after rollback'), true)
+        await view.commitReturn()
+        assert.equal(view.open, false)
+        assert.equal(owner.open, true)
+        assert.deepEqual(handoff.resume(), { state: 'after rollback', output: [] })
+        await owner.destroy()
+    })
+
     it('multiplexes every pane of a split tab over one window handoff', async () => {
         const owners = [new TestSession(), new TestSession()]
         const handoffs = await Promise.all(owners.map(owner => prepareHandoff(owner, async () => 'state', () => { owner.open = true }, () => { void owner.destroy() })))

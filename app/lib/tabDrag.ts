@@ -6,12 +6,25 @@ interface Drag {
     preview?: BrowserWindow
     ready?: boolean
     outside?: boolean
+    previewPosition?: Point
     target?: WebContents
 }
 
 function contains (bounds: Rectangle, point: Point): boolean {
     return point.x >= bounds.x && point.x < bounds.x + bounds.width &&
         point.y >= bounds.y && point.y < bounds.y + bounds.height
+}
+
+export function detachedBounds (source: WebContents, position: Point): Rectangle {
+    const normal = BrowserWindow.fromWebContents(source)?.getNormalBounds() ?? { width: 800, height: 600 }
+    const { workArea } = screen.getDisplayNearestPoint(position)
+    const width = Math.min(normal.width, workArea.width)
+    const height = Math.min(normal.height, workArea.height)
+    return {
+        x: Math.max(workArea.x, Math.min(Math.round(position.x) - 40, workArea.x + workArea.width - width)),
+        y: Math.max(workArea.y, Math.min(Math.round(position.y) - 20, workArea.y + workArea.height - height)),
+        width, height,
+    }
 }
 
 export class TabDrag {
@@ -21,7 +34,7 @@ export class TabDrag {
 
     constructor (private getWindows: () => Window[]) {
         app.on('browser-window-focus', (_event, window) => this.focusOrder.set(window, ++this.sequence))
-        ipcMain.on('app:tab-drag-start', ({ sender }, rect: Rectangle) => {
+        ipcMain.on('app:tab-drag-start', ({ sender }, rect: Rectangle, title?: string) => {
             if (!this.getWindows().some(window => window.webContents === sender)) {
                 return
             }
@@ -31,7 +44,10 @@ export class TabDrag {
             sender.once('render-process-gone', this.end)
             sender.once('did-start-loading', this.end)
             const drag = this.drag
-            void this.capture(drag, rect).catch(() => {
+            void this.showPreview(drag, rect, title).catch(() => {
+                if (drag.preview && !drag.preview.isDestroyed()) {
+                    drag.preview.destroy()
+                }
                 if (this.drag === drag) {
                     console.warn('Could not render tab preview')
                 }
@@ -69,10 +85,11 @@ export class TabDrag {
         if (!onlyTab) {
             return { position }
         }
+        const bounds = detachedBounds(source, position)
         if (window.isMaximized()) {
             window.unmaximize()
         }
-        window.setPosition(Math.max(workArea.x, position.x - 40), Math.max(workArea.y, position.y - 20))
+        window.setBounds(bounds)
         return null
     }
 
@@ -113,16 +130,26 @@ export class TabDrag {
         }
         const scale = Math.max(...screen.getAllDisplays().map(display => display.scaleFactor))
         const size = rect.width / rect.height > 240 / 135 ? { width: Math.ceil(240 * scale) } : { height: Math.ceil(135 * scale) }
-        const thumbnail = image.resize({ ...size, quality: 'best' }).toDataURL()
+        return image.resize({ ...size, quality: 'best' }).toDataURL()
+    }
+
+    private async showPreview (drag: Drag, rect?: Rectangle, tabTitle?: string) {
+        const thumbnail = await this.capture(drag, rect).catch(() => undefined)
+        if (this.drag !== drag || drag.source.isDestroyed()) {
+            return
+        }
+        const title = ((tabTitle ?? drag.source.getTitle()).trim() || 'Tabby').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
         const preview = drag.preview = new BrowserWindow({
-            width: 240, height: 135, show: false, frame: false, focusable: false, alwaysOnTop: true,
+            width: 240, height: thumbnail ? 175 : 40, show: false, frame: false, focusable: false, alwaysOnTop: true,
             skipTaskbar: true, transparent: true, hasShadow: false, resizable: false,
             webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false },
         })
         preview.setIgnoreMouseEvents(true)
-        const html = `<body style="margin:0;opacity:.75;background:transparent"><img style="width:100%;height:100%;object-fit:contain;background:#111" src="${thumbnail}">`
+        const html = `<body style="margin:0;pointer-events:none;background:#16181eef;color:white;font:600 14px/40px system-ui">
+            <div style="padding:0 12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${title}</div>
+            ${thumbnail ? `<img style="display:block;width:240px;height:135px;object-fit:contain" src="${thumbnail}">` : ''}`
         await preview.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(html))
-        if (this.drag === drag) {
+        if (this.drag === drag && !preview.isDestroyed()) {
             drag.ready = true
             this.move(drag)
         }
@@ -139,7 +166,11 @@ export class TabDrag {
         contents?.send('host:tab-drag-over', target?.point)
         if (drag.ready && drag.preview && !drag.preview.isDestroyed()) {
             if (drag.outside) {
-                drag.preview.setPosition(position.x - 40, position.y - 20)
+                // Some window managers synthesize mousemove even when setPosition is a no-op.
+                if (drag.previewPosition?.x !== position.x || drag.previewPosition.y !== position.y) {
+                    drag.previewPosition = position
+                    drag.preview.setPosition(position.x - 40, position.y - 20)
+                }
                 if (!drag.preview.isVisible()) {
                     drag.preview.showInactive()
                 }

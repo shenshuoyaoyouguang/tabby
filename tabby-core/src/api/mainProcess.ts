@@ -18,6 +18,7 @@ export interface DetachedTabLaunch {
     handoffId: string
     recoveryToken: RecoveryToken
     terminalState: string
+    viewOnly?: boolean
     position?: TabDragPoint
     targetId?: number
     point?: TabDragPoint

@@ -105,6 +105,13 @@ export async function prepareHandoff (
                         } else {
                             cancel()
                         }
+                    } else if (message.type === 'cancel-return' && committed && returned) {
+                        returned = false
+                        returnedState = ''
+                        for (const data of queue.splice(0)) {
+                            target.postMessage({ type: 'output', data })
+                        }
+                        queuedBytes = 0
                     } else if (message.type === 'return' && committed) {
                         returned = true
                         target.postMessage({ type: 'return-ready' })
@@ -142,6 +149,7 @@ export async function prepareHandoff (
                 port.postMessage({ type: 'output', data })
             }
             queue.length = 0
+            queuedBytes = 0
             port.postMessage({ type: 'committed' })
         },
         resume: () => {
@@ -202,7 +210,7 @@ export class DetachedTerminalSession extends BaseSession {
                     void this.finish()
                     break
                 case 'returned':
-                    void this.finish(true)
+                    this.closeResolve?.(true)
                     break
                 case 'return-ready':
                     void this.sendReturnState()
@@ -262,10 +270,19 @@ export class DetachedTerminalSession extends BaseSession {
     }
 
     private async sendReturnState (): Promise<void> {
+        const request = this.closeResolve
+        if (!request) {
+            return
+        }
         try {
-            this.port.postMessage({ type: 'return-state', state: await this.returnSnapshot?.() })
+            const state = await this.returnSnapshot?.()
+            if (this.closeResolve === request) {
+                this.port.postMessage({ type: 'return-state', state })
+            }
         } catch {
-            this.port.postMessage({ type: 'return-state' })
+            if (this.closeResolve === request) {
+                this.port.postMessage({ type: 'return-state' })
+            }
         }
     }
 
@@ -290,23 +307,44 @@ export class DetachedTerminalSession extends BaseSession {
         await this.finish()
     }
 
-    async returnToOwner (snapshot?: () => Promise<string>): Promise<boolean> {
-        if (!this.open) {
-            return false
-        }
-        if (!this.committed) {
+    // Keep the proxy alive until every pane in the dragged group is ready to return.
+    async prepareReturn (snapshot?: () => Promise<string>): Promise<boolean> {
+        if (this.open && !this.committed) {
             await Promise.race([this.committedAck, new Promise<void>(resolve => setTimeout(resolve, 2000))])
         }
-        if (!this.committed) {
-            await this.destroy()
+        if (!this.committed || !this.open) {
             return false
         }
-        let acknowledged = false
-        const returned = new Promise<void>(resolve => { this.closeResolve = value => { acknowledged = !!value; resolve() } })
         this.returnSnapshot = snapshot
-        this.port.postMessage({ type: 'return' })
-        await Promise.race([returned, new Promise<void>(resolve => setTimeout(resolve, 2000))])
-        await this.finish()
+        return new Promise(resolve => {
+            const timer = setTimeout(() => this.closeResolve?.(false), 2000)
+            this.closeResolve = value => {
+                clearTimeout(timer)
+                this.closeResolve = undefined
+                this.returnSnapshot = undefined
+                resolve(!!value)
+            }
+            this.port.postMessage({ type: 'return' })
+        })
+    }
+
+    cancelReturn (): void {
+        if (this.open) {
+            this.port.postMessage({ type: 'cancel-return' })
+        }
+    }
+
+    async commitReturn (): Promise<void> {
+        await this.finish(true)
+    }
+
+    async returnToOwner (snapshot?: () => Promise<string>): Promise<boolean> {
+        const acknowledged = await this.prepareReturn(snapshot)
+        if (!this.committed) {
+            await this.destroy()
+        } else {
+            await this.finish()
+        }
         return acknowledged
     }
 }

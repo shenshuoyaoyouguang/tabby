@@ -8,6 +8,12 @@ import { HotkeysService } from '../services/hotkeys.service'
 import { TabRecoveryService } from '../services/tabRecovery.service'
 import { AppService } from '../services/app.service'
 
+export interface SplitHandoffLayout {
+    orientation: SplitOrientation
+    ratios: number[]
+    children: (SplitHandoffLayout|number)[]
+}
+
 export type SplitOrientation = 'v' | 'h'
 export type SplitDirection = 'r' | 't' | 'b' | 'l'
 export type ResizeDirection = 'v' | 'h' | 'dv' | 'dh'
@@ -316,14 +322,22 @@ export class SplitTabComponent extends BaseTabComponent implements AfterViewInit
     /** @hidden */
     async ngAfterViewInit (): Promise<void> {
         if (this._recoveredState) {
+            const { focusedPane, maximizedPane } = this._recoveredState
             await this.recoverContainer(this.root, this._recoveredState)
             this._recoveredState = null
             this.updateTitle()
             this.layout()
             setTimeout(() => {
                 if (this.hasFocus) {
-                    for (const tab of this.getAllTabs()) {
+                    const panes = this.getAllTabs()
+                    for (const tab of panes) {
                         this.focus(tab)
+                    }
+                    if (panes[focusedPane]) {
+                        this.focus(panes[focusedPane])
+                    }
+                    if (panes[maximizedPane]) {
+                        this.maximize(panes[maximizedPane])
                     }
                 }
             }, 100)
@@ -345,6 +359,46 @@ export class SplitTabComponent extends BaseTabComponent implements AfterViewInit
     /** @returns Flat list of all sub-tabs */
     getAllTabs (): BaseTabComponent[] {
         return this.root.getAllTabs()
+    }
+
+    /** Only layout and pane indexes cross back to the owner, never the live views. */
+    getHandoffLayout (): SplitHandoffLayout {
+        let index = 0
+        const serialize = (container: SplitContainer): SplitHandoffLayout => ({
+            orientation: container.orientation,
+            ratios: [...container.ratios],
+            children: container.children.map(child => child instanceof SplitContainer ? serialize(child) : index++),
+        })
+        return serialize(this.root)
+    }
+
+    restoreHandoffLayout (layout: SplitHandoffLayout, order: number[], focused: number, maximized: number): void {
+        const original = this.getAllTabs()
+        const panes = order.map(i => original[i])
+        if (panes.length !== original.length || new Set(panes).size !== panes.length || !panes.every(Boolean)) {
+            return
+        }
+        const used = new Set<number>()
+        const restore = (state: SplitHandoffLayout): SplitContainer => {
+            const container = new SplitContainer()
+            container.orientation = state.orientation
+            container.ratios = [...state.ratios]
+            container.children = state.children.map(child => {
+                if (typeof child !== 'number') {
+                    return restore(child)
+                }
+                used.add(child)
+                return panes[child]
+            })
+            return container
+        }
+        const root = restore(layout)
+        if (used.size === panes.length && panes.every((_, i) => used.has(i))) {
+            this.root = root
+            this.focusedTab = panes[focused] ?? null
+            this.maximizedTab = panes[maximized] ?? null
+            this.layout()
+        }
     }
 
     getFocusedTab (): BaseTabComponent|null {
