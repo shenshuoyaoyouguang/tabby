@@ -27,15 +27,16 @@ export class SplitTabDropZoneComponent extends SelfPositioningComponent {
     @HostBinding('class.active') isActive = false
     @HostBinding('class.highlighted') isHighlighted = false
 
-    // eslint-disable-next-line @typescript-eslint/no-useless-constructor
     constructor (
         element: ElementRef,
         public app: AppService,
     ) {
         super(element)
-        this.subscribeUntilDestroyed(app.tabDragActive$, tab => {
+    }
+
+    ngOnInit () {
+        this.subscribeUntilDestroyed(this.app.tabDragActive$, tab => {
             this.isActive = !!tab && this.canActivateFor(tab)
-            this.layout()
         })
     }
 

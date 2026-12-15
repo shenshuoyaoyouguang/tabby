@@ -134,6 +134,15 @@ export class ConfigProxy<T extends AnyRec> {
                 }
             }
         }
+
+        // Only configuration data should be copied by profile spreads and Electron IPC.
+        Object.defineProperties(this, {
+            __getValue: { enumerable: false },
+            __getDefault: { enumerable: false },
+            __setDefaults: { enumerable: false },
+            __setValue: { enumerable: false },
+            __cleanup: { enumerable: false },
+        })
     }
 
     // eslint-disable-next-line @typescript-eslint/explicit-module-boundary-types, @typescript-eslint/no-empty-function

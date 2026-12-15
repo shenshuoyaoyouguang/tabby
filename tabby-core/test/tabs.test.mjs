@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { setImmediate as flush, setTimeout as delay } from 'node:timers/promises'
+import { isDeepStrictEqual } from 'node:util'
 import { MessageChannel } from 'node:worker_threads'
 import * as rx from 'rxjs'
 import ts from 'typescript'
@@ -11,13 +12,13 @@ const storage = {}
 const renderer = Object.assign(new EventTarget(), { localStorage: storage })
 const document = {}
 const bindings = { CommandProvider: class {}, CommandLocation: {}, Platform: {}, TAB_COLORS: [] }
-const decorators = new Proxy({}, { get: () => () => () => {} })
-function load (file) {
+const decorators = new Proxy({}, { get: (_, key) => key === 'EventEmitter' ? rx.Subject : () => () => {} })
+function load (file, dependencies = {}) {
     const source = readFileSync(new URL(`../src/${file}.ts`, import.meta.url), 'utf8')
     const { outputText } = ts.transpileModule(source, {
         compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS, experimentalDecorators: true },
     })
-    const resolve = name => name === 'rxjs' ? rx : name.startsWith('@angular/') ? decorators : bindings
+    const resolve = name => dependencies[name] ?? (name === 'rxjs' ? rx : name.startsWith('@angular/') ? decorators : bindings)
     const exports = {}
     new Function('exports', 'require', 'window', 'setInterval', 'MouseEvent', 'document', outputText)(exports, resolve, renderer, () => {}, Event, document)
     Object.assign(bindings, exports)
@@ -28,6 +29,12 @@ load('components/base.component')
 load('api/hostApp')
 const { BaseTabComponent } = load('components/baseTab.component')
 const { SplitTabComponent, SplitTabRecoveryProvider } = load('components/splitTab.component')
+load('components/selfPositioning.component')
+const { SplitTabDropZoneComponent } = load('components/splitTabDropZone.component')
+const { ConfigProxy } = load('services/config.service', {
+    'clone-deep': { default: structuredClone },
+    'deep-equal': { default: isDeepStrictEqual },
+})
 const { TabRecoveryService } = load('services/tabRecovery.service')
 const { TabHandoff } = load('services/tabHandoff')
 bindings.TabHandoff = TabHandoff
@@ -597,10 +604,40 @@ test('failed tab handoff cancels without releasing the source session', async ()
     assert.equal(app.released, false)
 })
 
+test('split drop zones replay an ongoing drag only after Angular sets the inputs', () => {
+    const tabDragActive$ = new rx.BehaviorSubject({})
+    const zone = new SplitTabDropZoneComponent({}, { tabDragActive$ })
+    assert.equal(tabDragActive$.observed, false)
+    zone.parent = { getAllTabs: () => [] }
+    zone.dropZone = { type: 'relative', relativeTo: {}, x: 10, y: 20, w: 30, h: 40 }
+    zone.ngOnChanges()
+    zone.ngOnInit()
+    assert.equal(zone.cssLeft, '10%')
+    assert.equal(zone.isActive, true)
+    tabDragActive$.next(null)
+    assert.equal(zone.isActive, false)
+    zone.ngOnDestroy()
+    assert.equal(tabDragActive$.observed, false)
+})
+
+test('profile helpers still update nested defaults and remove redundant overrides', () => {
+    const stored = { options: { cwd: '/work' } }
+    const profile = new ConfigProxy(stored, { options: { cwd: '/home' } })
+    profile.__setDefaults({ options: { cwd: '/work' } })
+    profile.__cleanup()
+    assert.deepEqual(stored.options, {})
+    assert.equal(profile.options.cwd, '/work')
+    profile.options.cwd = '/tmp'
+    assert.equal(stored.options.cwd, '/tmp')
+})
+
 test('split handoff preserves every pane and transfers a dedicated channel per live session', async () => {
-    const { app, split } = await fixture()
+    const { app, split, recovery } = await fixture()
     const tab = await split('left', 'right')
     const panes = tab.getAllTabs()
+    const profile = new ConfigProxy({ name: 'shell' }, { name: '', options: { cwd: '/home' } })
+    panes[0].getRecoveryToken = async () => ({ type: 'app:local-tab', profile: { ...profile, options: { ...profile.options, cwd: '/work' } } })
+    panes[1].getRecoveryToken = async () => ({ type: 'app:ssh-tab', profile })
     const handoffs = panes.map(() => ({
         terminalState: 'screen', isAlive: () => true, attached: false, committed: false,
         async attach (port) { this.attached = !!port },
@@ -619,15 +656,20 @@ test('split handoff preserves every pane and transfers a dedicated channel per l
         releaseTab () {},
     }, {
         async openDetachedTab (launch, attach) {
-            assert.equal(launch.sessions.length, 2)
-            assert.equal(launch.recoveryToken.focusedPane, 0)
-            assert.equal(launch.recoveryToken.maximizedPane, 0)
-            assert.deepEqual(launch.recoveryToken.children.map(child => child.sessionHandoffIndex), [0, 1])
+            const { sessions, recoveryToken } = structuredClone(launch)
+            assert.equal(sessions.length, 2)
+            assert.equal(recoveryToken.focusedPane, 0)
+            assert.equal(recoveryToken.maximizedPane, 0)
+            assert.deepEqual(recoveryToken.children.map(child => child.sessionHandoffIndex), [0, 1])
+            assert.deepEqual(recoveryToken.children.map(child => child.profile), [
+                { name: 'shell', options: { cwd: '/work' } },
+                { name: 'shell', options: { cwd: '/home' } },
+            ])
             channels = new MessageChannel()
             await attach(channels.port1)
             return true
         },
-    }, { async getFullRecoveryToken () { return { type: 'app:split-tab', children: [{ type: 'pane' }, { type: 'pane' }] } } })
+    }, recovery)
     assert.equal(coordinator.canTearOffTab(tab), true)
     assert.equal(await coordinator.tearOffTab(tab), true)
     assert.deepEqual(handoffs.map(item => [item.attached, item.committed]), [[true, true], [true, true]])
