@@ -213,16 +213,20 @@ export class AppRootComponent {
         if (this.app.consumedTabDrops.has(event.event)) {
             return
         }
-        // CDK keeps the last list active even when released outside all drop targets.
-        if (!event.isPointerOverContainer && tabDropIndex(event.dropPoint.x, event.dropPoint.y) === null) {
-            return
+        let index: number|null = event.currentIndex
+        if (!event.isPointerOverContainer) {
+            // CDK keeps the last list active even when released outside all drop targets.
+            index = tabDropIndex(event.dropPoint.x, event.dropPoint.y)
+            if (index === null) {
+                return
+            }
         }
         const tab: BaseTabComponent = event.item.data
         const parent = tab.parent
         if (parent instanceof SplitTabComponent && parent.getAllTabs().length > 1) {
-            this.app.wrapAndAddTab(tab, event.currentIndex)
+            this.app.wrapAndAddTab(tab, index)
         } else {
-            this.app.moveTabToIndex(parent ?? tab, event.currentIndex)
+            this.app.moveTabToIndex(parent ?? tab, index)
         }
     }
 

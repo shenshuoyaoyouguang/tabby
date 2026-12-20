@@ -44,9 +44,10 @@ export class TabHandoff {
         if (!recoveryToken || !this.app.tabs.includes(tab)) {
             return false
         }
-        const opened = await this.hostApp.openDetachedTab({
-            handoffId, recoveryToken, viewOnly: true, terminalState: '', position, ...target,
-        }, port => new Promise<void>((resolve, reject) => {
+        const launch = {
+            handoffId, recoveryToken, viewOnly: true, terminalState: '', position,
+        }
+        const opened = await this.hostApp.openDetachedTab(target ? { ...launch, ...target } : launch, port => new Promise<void>((resolve, reject) => {
             port.onmessage = event => {
                 port.close()
                 if (event.data === 'attached') {
@@ -129,15 +130,14 @@ export class TabHandoff {
                 recoveryToken.maximizedPane = maximizedPane
             }
             const sessions = handoffs.map((handoff, index) => ({ id: `${id}-${index}`, terminalState: handoff.terminalState }))
-            opened = await this.hostApp.openDetachedTab({
+            const launch = {
                 handoffId: id,
                 recoveryToken,
                 terminalState: handoffs[0].terminalState,
                 sessions,
                 position,
-                targetId: target?.targetId,
-                point: target?.point,
-            }, port => Promise.all(
+            }
+            opened = await this.hostApp.openDetachedTab(target ? { ...launch, ...target } : launch, port => Promise.all(
                 handoffs.map((handoff, index) => handoff.attach(createSessionHandoffPort(port, sessions[index].id))),
             ).then(() => undefined))
             // 等待其他窗格确认时，已确认的窗格仍可能因输出超限而取消。

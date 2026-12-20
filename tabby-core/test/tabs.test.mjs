@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { setImmediate as flush, setTimeout as delay } from 'node:timers/promises'
-import { isDeepStrictEqual } from 'node:util'
+import deepEqual from 'deep-equal'
 import { MessageChannel } from 'node:worker_threads'
 import * as rx from 'rxjs'
 import ts from 'typescript'
@@ -34,7 +34,7 @@ load('components/selfPositioning.component')
 const { SplitTabDropZoneComponent } = load('components/splitTabDropZone.component')
 const { ConfigProxy } = load('services/config.service', {
     'clone-deep': { default: structuredClone },
-    'deep-equal': { default: isDeepStrictEqual },
+    'deep-equal': { default: deepEqual },
 })
 const { TabRecoveryService } = load('services/tabRecovery.service')
 const { TabHandoff } = load('services/tabHandoff')
@@ -390,7 +390,7 @@ test('closing Welcome saves its settings and keeps a recoverable undo entry', as
         saved.push(structuredClone(config.store))
     }
     const welcome = app.openNewTabRaw({ type: WelcomeTabComponent })
-    welcome.enableAnalytics = false
+    welcome.onEnableAnalyticsChanged(false)
     welcome.enableGlobalHotkey = false
     const savesAtClose = []
     app.tabClosed$.subscribe(() => savesAtClose.push(saved.length))
@@ -409,6 +409,18 @@ test('closing Welcome saves its settings and keeps a recoverable undo entry', as
     assert.equal(reopened.enableGlobalHotkey, false)
     await app.closeTab(reopened)
     assert.equal(await app.reopenLastTab(), null)
+})
+
+test('Welcome only persists analytics when its toggle was changed', async () => {
+    const { app, config } = await fixture()
+    config.store.enableAnalytics = true
+    const welcome = app.openNewTabRaw({ type: WelcomeTabComponent })
+    config.store.enableAnalytics = false
+    config.save = async () => {}
+
+    await welcome.closeAndDisable()
+
+    assert.equal(config.store.enableAnalytics, false)
 })
 
 test('Welcome stays out of autosave and window recovery even during close and after undo', async () => {
@@ -559,6 +571,30 @@ test('dragging the only pane reorders the original tab without closing or losing
     assert.deepEqual(app.tabs, [owner, other])
     assert.equal(owner.customTitle, 'original')
     assert.equal(host.closed, 0)
+})
+
+test('tab releases outside the CDK container use the hovered tab-bar index', () => {
+    const headers = [0, 1].map(i => ({
+        getBoundingClientRect: () => ({ left: i * 100, right: (i + 1) * 100, top: 0, bottom: 40 }),
+    }))
+    document.querySelector = () => ({
+        getBoundingClientRect: () => ({ left: 0, top: 0, right: 400, bottom: 200 }),
+        closest: () => false,
+        querySelectorAll: () => headers,
+    })
+    const calls = []
+    const app = {
+        consumedTabDrops: new WeakSet(),
+        moveTabToIndex: (...args) => calls.push(args),
+        wrapAndAddTab: (...args) => calls.push(args),
+    }
+    const tab = {}
+    const event = { item: { data: tab }, currentIndex: 0, dropPoint: { x: 150, y: 20 }, isPointerOverContainer: false }
+    AppRootComponent.prototype.onTabsReordered.call({ app }, event)
+    assert.deepEqual(calls, [[tab, 2]])
+    AppRootComponent.prototype.onTabsReordered.call({ app }, { ...event, dropPoint: { x: 400, y: 20 } })
+    assert.deepEqual(calls, [[tab, 2]])
+    document.querySelector = () => null
 })
 
 test('incoming tabs use horizontal or vertical header midpoints and ignore points outside the bar', () => {
@@ -846,6 +882,29 @@ test('split drop zones replay an ongoing drag only after Angular sets the inputs
     assert.equal(zone.isActive, false)
     zone.ngOnDestroy()
     assert.equal(tabDragActive$.observed, false)
+})
+
+test('split drop zones reject outside and consumed drops and always clear highlighting', async () => {
+    const { app } = await fixture()
+    const zone = new SplitTabDropZoneComponent({}, app)
+    const dropped = []
+    zone.tabDropped = { emit: tab => dropped.push(tab) }
+    const tab = {}
+    const outsideEvent = new Event('drop')
+    zone.isHighlighted = true
+    zone.onDrop({ isPointerOverContainer: false, event: outsideEvent, item: { data: tab } })
+    assert.deepEqual(dropped, [])
+    assert.equal(zone.isHighlighted, false)
+
+    const consumedEvent = new Event('drop')
+    app.consumedTabDrops.add(consumedEvent)
+    zone.isHighlighted = true
+    zone.onDrop({ isPointerOverContainer: true, event: consumedEvent, item: { data: tab } })
+    assert.deepEqual(dropped, [])
+    assert.equal(zone.isHighlighted, false)
+
+    zone.onDrop({ isPointerOverContainer: true, event: new Event('drop'), item: { data: tab } })
+    assert.deepEqual(dropped, [tab])
 })
 
 test('profile helpers still update nested defaults and remove redundant overrides', () => {

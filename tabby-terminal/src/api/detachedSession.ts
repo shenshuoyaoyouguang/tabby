@@ -20,7 +20,7 @@ export async function prepareHandoff (
     let committed = false
     let cancelled = false
     let returned = false
-    let returnedState = ''
+    let returnedState: string|undefined = undefined
     let resumed = false
     let ownerClosed = false
     let cleanup: () => void = () => undefined
@@ -100,7 +100,7 @@ export async function prepareHandoff (
                         }
                     } else if (message.type === 'cancel-return' && committed && returned) {
                         returned = false
-                        returnedState = ''
+                        returnedState = undefined
                         for (const data of queue.splice(0)) {
                             target.postMessage({ type: 'output', data })
                         }
@@ -108,8 +108,8 @@ export async function prepareHandoff (
                     } else if (message.type === 'return' && committed) {
                         returned = true
                         target.postMessage({ type: 'return-ready' })
-                    } else if (message.type === 'return-state' && committed && returned) {
-                        returnedState = typeof message.state === 'string' ? message.state : terminalState
+                    } else if (message.type === 'return-state' && committed && returned && typeof message.state === 'string') {
+                        returnedState = message.state
                         target.postMessage({ type: 'returned' })
                     } else if (committed && !returned) {
                         switch (message.type) {
@@ -147,13 +147,13 @@ export async function prepareHandoff (
         },
         resume: () => {
             if (!committed || resumed) {
-                return { state: returnedState || terminalState, output: [] }
+                return { state: returnedState ?? terminalState, output: [] }
             }
             resumed = true
             const bufferedOutput = [...queue]
             queuedBytes = 0
             cleanup()
-            return { state: returnedState || terminalState, output: bufferedOutput }
+            return { state: returnedState ?? terminalState, output: bufferedOutput }
         },
     }
 }
@@ -167,6 +167,7 @@ export class DetachedTerminalSession extends BaseSession {
     private supportsCWD = false
     private lastSize?: { columns: number, rows: number }
     private committed = false
+    private returningToOwner = false
     private closeResolve?: (returned?: boolean) => void
     private returnSnapshot?: () => Promise<string>
     private committedResolve!: () => void
@@ -218,6 +219,7 @@ export class DetachedTerminalSession extends BaseSession {
     write (data: Buffer): void { this.port.postMessage({ type: 'input', data }) }
     kill (): void { void this.destroy() }
     getID (): string|null { return this.ptyId }
+    isReturningToOwner (): boolean { return this.returningToOwner }
     supportsWorkingDirectory (): boolean { return this.supportsCWD }
     gracefullyKillProcess (): Promise<void> { return Promise.resolve() }
 
@@ -252,6 +254,7 @@ export class DetachedTerminalSession extends BaseSession {
     getWorkingDirectory (): Promise<string|null> { return this.request('getWorkingDirectory', null) }
 
     private async finish (returned = false): Promise<void> {
+        this.returningToOwner = returned
         this.savedState.complete()
         this.port.close()
         for (const resolve of this.requests.values()) {
@@ -286,7 +289,13 @@ export class DetachedTerminalSession extends BaseSession {
         // Let the owner process the close request and destroy the actual live session
         // before tearing down this endpoint; closing immediately can drop the queued IPC.
         if (!this.committed) {
+            const closed = new Promise<void>(resolve => { this.closeResolve = () => resolve() })
             this.port.postMessage({ type: 'close' })
+            const timeout = new Promise<void>(resolve => {
+                const timer = setTimeout(resolve, 2000)
+                closed.then(() => clearTimeout(timer))
+            })
+            await Promise.race([closed, timeout])
             await this.finish()
             return
         }
@@ -336,7 +345,7 @@ export class DetachedTerminalSession extends BaseSession {
         if (!this.committed) {
             await this.destroy()
         } else {
-            await this.finish()
+            await this.finish(acknowledged)
         }
         return acknowledged
     }

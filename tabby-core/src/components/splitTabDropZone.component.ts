@@ -1,5 +1,6 @@
 /* eslint-disable @typescript-eslint/explicit-module-boundary-types */
 import { Component, Input, HostBinding, ElementRef, Output, EventEmitter } from '@angular/core'
+import { CdkDragDrop } from '@angular/cdk/drag-drop'
 import { AppService } from '../services/app.service'
 import { BaseTabComponent } from './baseTab.component'
 import { SelfPositioningComponent } from './selfPositioning.component'
@@ -11,7 +12,7 @@ import { SplitDropZoneInfo, SplitTabComponent } from './splitTab.component'
     template: `
     <div
         cdkDropList
-        (cdkDropListDropped)="$event.isPointerOverContainer && !app.consumedTabDrops.has($event.event) && tabDropped.emit($event.item.data); isHighlighted = false"
+        (cdkDropListDropped)="onDrop($event)"
         (cdkDropListEntered)="isHighlighted = true"
         (cdkDropListExited)="isHighlighted = false"
         cdkAutoDropGroup='app-tabs'
@@ -38,6 +39,13 @@ export class SplitTabDropZoneComponent extends SelfPositioningComponent {
         this.subscribeUntilDestroyed(this.app.tabDragActive$, tab => {
             this.isActive = !!tab && this.canActivateFor(tab)
         })
+    }
+
+    onDrop (event: CdkDragDrop<BaseTabComponent[]>) {
+        if (event.isPointerOverContainer && !this.app.consumedTabDrops.has(event.event)) {
+            this.tabDropped.emit(event.item.data)
+        }
+        this.isHighlighted = false
     }
 
     canActivateFor (tab: BaseTabComponent): boolean {

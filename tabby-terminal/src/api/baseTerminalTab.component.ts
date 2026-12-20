@@ -527,7 +527,7 @@ export class BaseTerminalTabComponent<P extends BaseTerminalProfile> extends Bas
                 this.detachSessionHandlers()
                 await this.session.commitReturn()
             }
-            const returned = !this.session.open || await this.session.returnToOwner(this.snapshotForReturn())
+            const returned = prepared || await this.session.returnToOwner(this.snapshotForReturn())
             if (returned && this.sessionHandoffId && this.sessionHandoffSessionId) {
                 this.hostApp.returnDetachedSession(this.sessionHandoffId, this.sessionHandoffSessionId)
             }
@@ -535,13 +535,18 @@ export class BaseTerminalTabComponent<P extends BaseTerminalProfile> extends Bas
     }
 
     private async attachHandoffSession (port: MessagePort): Promise<void> {
-        const session = new DetachedTerminalSession(this.logger, port)
-        this.savedState = await session.waitForState()
-        this.savedStateIsLive = true
-        this.restoreFrontend()
-        this.setSession(session)
-        session.resize(this.size.columns, this.size.rows)
-        session.acknowledgeAttached()
+        try {
+            const session = new DetachedTerminalSession(this.logger, port)
+            this.savedState = await session.waitForState()
+            this.savedStateIsLive = true
+            this.restoreFrontend()
+            this.setSession(session)
+            session.resize(this.size.columns, this.size.rows)
+            session.acknowledgeAttached()
+        } catch (error) {
+            port.close()
+            throw error
+        }
     }
 
     protected onFrontendReady (): void {

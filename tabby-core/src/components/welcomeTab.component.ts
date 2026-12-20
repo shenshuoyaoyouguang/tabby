@@ -16,6 +16,7 @@ import { LocaleService } from '../services/locale.service'
 export class WelcomeTabComponent extends BaseTabComponent {
     enableGlobalHotkey = true
     enableAnalytics: boolean = this.config.store.enableAnalytics
+    private analyticsSettingChanged = false
     allLanguages = LocaleService.allLanguages
     private closingAndDisabling = false
 
@@ -41,8 +42,15 @@ export class WelcomeTabComponent extends BaseTabComponent {
         return this.closingAndDisabling && options?.forUndo ? this.getHandoffToken() : null
     }
 
+    onEnableAnalyticsChanged (enabled: boolean): void {
+        this.enableAnalytics = enabled
+        this.analyticsSettingChanged = true
+    }
+
     async closeAndDisable () {
-        this.config.store.enableAnalytics = this.enableAnalytics
+        if (this.analyticsSettingChanged) {
+            this.config.store.enableAnalytics = this.enableAnalytics
+        }
         this.config.store.enableWelcomeTab = false
         this.config.store.pluginBlacklist = []
         if (!this.enableGlobalHotkey) {

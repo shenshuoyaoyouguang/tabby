@@ -192,6 +192,7 @@ test('新窗口先接受再就绪也只获取一次源窗口引用', async () =>
     application.newWindow = () => new Promise(resolve => { ready = resolve })
     const opening = open({ targetId: undefined })
     assert.ok(await accept())
+    assert.equal(source.handoffCount, 1)
     ready(destination)
     assert.ok(await opening)
     release()
@@ -250,6 +251,22 @@ test('非法 sessions 不创建 handoff、不占用 ID、不向目标投递', as
         assert.deepEqual(incoming, [])
     }
     assert.ok(await open())
+    assert.equal(validation.isWithinHandoffPayloadLimit('x'.repeat(validation.maxHandoffPayloadBytes - 2)), true)
+    assert.equal(validation.isWithinHandoffPayloadLimit('x'.repeat(validation.maxHandoffPayloadBytes - 1)), false)
+    assert.equal(validation.isWithinHandoffPayloadLimit('界'.repeat(validation.maxHandoffPayloadBytes / 3)), false)
+    const oversized = fixture()
+    let destinationOpens = 0
+    oversized.application.newWindow = async () => {
+        destinationOpens++
+        throw new Error('must not open')
+    }
+    assert.equal(await oversized.open({
+        targetId: undefined,
+        recoveryToken: { type: 'pane', state: 'x'.repeat(validation.maxHandoffPayloadBytes) },
+    }), false)
+    assert.equal(destinationOpens, 0)
+    assert.equal(oversized.application.tabHandoffs.size, 0)
+    assert.deepEqual(oversized.incoming, [])
 })
 
 test('返回前检查会话集合、坐标、标签字段和完整布局，拒绝后仍可重试', async () => {
@@ -269,6 +286,7 @@ test('返回前检查会话集合、坐标、标签字段和完整布局，拒�
         { ...data, split: null }, { ...data, split: { ...split, order: [0, 0] } },
         { ...data, split: { ...split, layout: { ...split.layout, ratios: '12' } } },
         { ...data, split: { ...split, layout: { orientation: 'h', ratios: [0.2, 0.3, 0.5], children: [0, 1, 0] } } },
+        { ...data, tabCustomTitle: 'x'.repeat(validation.maxHandoffPayloadBytes) },
     ]) {
         assert.equal(begin(ids, invalid), false)
         assert.equal(application.tabHandoffs.get('move').returning, undefined)

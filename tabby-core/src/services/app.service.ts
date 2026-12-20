@@ -410,7 +410,7 @@ export class AppService {
     }
 
     private trimClosedTabs (): void {
-        // 正在恢复的条目暂不占用五个历史位置，失败后按原来的关闭顺序重新计入。
+        // Entries being recovered do not use one of the five history slots; if recovery fails, they return to their original close order.
         const available = this.closedTabsStack.filter(entry => !entry.reopening)
         if (available.length > 5) {
             this.closedTabsStack.splice(this.closedTabsStack.indexOf(available[0]), 1)

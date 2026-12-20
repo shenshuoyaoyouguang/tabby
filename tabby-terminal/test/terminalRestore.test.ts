@@ -86,7 +86,7 @@ it('终端交接返回后，调试快捷键只复制一次会话输出', async t
         await once(port2, 'message')
         hotkey$.next('debug-copy-output')
         assert.deepEqual(copied, [])
-        assert.equal(await view.returnToOwner(), true)
+        assert.equal(await view.returnToOwner(async () => 'returned screen'), true)
         enabled = true
         await tab.restoreSessionHandoff(handoff.terminalState, handoff.resume)
 

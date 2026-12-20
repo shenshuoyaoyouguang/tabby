@@ -6,7 +6,7 @@ import { execFile } from 'mz/child_process'
 import * as path from 'path'
 import * as fs from 'fs'
 import { Subject, Subscription, throttleTime } from 'rxjs'
-import { isValidHandoffSplit, maxHandoffSessions } from '../../tabby-core/src/services/tabHandoffValidation'
+import { isValidHandoffSplit, isWithinHandoffPayloadLimit, maxHandoffSessions } from '../../tabby-core/src/services/tabHandoffValidation'
 
 import { saveConfig } from './config'
 import { Window, WindowOptions } from './window'
@@ -98,7 +98,7 @@ export class Application {
                 !Number.isFinite(target.point?.x) || !Number.isFinite(target.point?.y) ||
                 !Array.isArray(sessions) || sessions.length !== handoff.expectedSessions.size ||
                 new Set(sessions).size !== sessions.length || ![...sessions].every(session => handoff.expectedSessions.has(session)) ||
-                !isValidTabReturnMetadata(metadata, sessions.length)) {
+                !isValidTabReturnMetadata(metadata, sessions.length) || !isWithinHandoffPayloadLimit(metadata)) {
                 return false
             }
             handoff.returning = { point: target.point, metadata }
@@ -204,7 +204,9 @@ export class Application {
             !data || typeof data.handoffId !== 'string' || data.handoffId.length > 128 || !data.handoffId.trim() ||
             data.position && (!Number.isFinite(data.position.x) || !Number.isFinite(data.position.y)) ||
             !data.recoveryToken || typeof data.recoveryToken.type !== 'string' ||
-            typeof data.terminalState !== 'string' || this.tabHandoffs.has(data.handoffId) || this.pendingTabHandoffs.has(data.handoffId)
+            typeof data.terminalState !== 'string' ||
+            !isWithinHandoffPayloadLimit([data.recoveryToken, data.terminalState, data.sessions]) ||
+            this.tabHandoffs.has(data.handoffId) || this.pendingTabHandoffs.has(data.handoffId)
         ) {
             return false
         }
