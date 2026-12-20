@@ -1,10 +1,11 @@
 pull_request_rules:
   - name: automatic merge on CI success and review
     conditions:
-    - "status-success=Windows Build / Build"
-    - "status-success=macOS Build / Build"
-    - "status-success=Linux Build / Build"
-    - "status-success=continuous-integration/appveyor/pr"
+    - "status-success=Windows-Build (x64, x86_64-pc-windows-msvc)"
+    - "status-success=Windows-Build (arm64, aarch64-pc-windows-msvc)"
+    - "status-success=Linux-Build (x64, amd64, x86_64-unknown-linux-gnu, ubuntu-24.04)"
+    - "status-success=Linux-Build (arm, armhf, arm-unknown-linux-gnueabihf, arm-linux-gnueabihf-, ubuntu-24.04)"
+    - "status-success=Linux-Build (arm64, arm64, aarch64-unknown-linux-gnu, aarch64-linux-gnu-, ubuntu-24.04-arm)"
     - "#approved-reviews-by>=1"
     - "#changes-requested-reviews-by=0"
     - base=master

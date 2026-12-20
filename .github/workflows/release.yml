@@ -1,19 +1,41 @@
----
-name: "tagged-release"
-
-on:
-  push:
-    tags:
-      - "v*"
+name: tagged-release
+on: workflow_call
 
 jobs:
-  tagged-release:
-    name: "Tagged Release"
-    runs-on: "ubuntu-latest"
-
+  publish:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
     steps:
-      - uses: "marvinpinto/action-automatic-releases@latest"
+      - uses: actions/download-artifact@v4
         with:
-          repo_token: "${{ secrets.GITHUB_TOKEN }}"
-          prerelease: false
-          draft: true
+          path: packages
+          merge-multiple: true
+      - name: Verify packages and publish stable release
+        working-directory: packages
+        shell: bash
+        env:
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          version=${GITHUB_REF_NAME#v}
+          files=(
+            tabby-"$version"-linux-{x64,arm64,armv7l}.{AppImage,deb,rpm,pacman,tar.gz}
+            tabby-"$version"-setup-{x64,arm64}.exe
+            tabby-"$version"-portable-{x64,arm64}.zip
+            tabby-web.tar.gz
+          )
+          for file in "${files[@]}"; do
+            test -s "$file" || { echo "Missing package: $file"; exit 1; }
+            case "$file" in
+              *.deb) test "$(dpkg-deb -f "$file" Version)" = "$version" ;;
+              *.zip) unzip -tq "$file" ;;
+              *.tar.gz) gzip -t "$file" ;;
+            esac
+          done
+          sha256sum "${files[@]}" > SHA256SUMS.txt
+          gh release create "$GITHUB_REF_NAME" --verify-tag --target "$GITHUB_SHA" \
+            --title "Tabby $GITHUB_REF_NAME（社区 Fork）" --generate-notes \
+            --notes "Windows 安装包未经开发者证书签名。下载后请使用 SHA256SUMS.txt 校验文件。" \
+            "${files[@]}" SHA256SUMS.txt
