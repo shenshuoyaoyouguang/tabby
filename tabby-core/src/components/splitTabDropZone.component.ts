@@ -11,7 +11,7 @@ import { SplitDropZoneInfo, SplitTabComponent } from './splitTab.component'
     template: `
     <div
         cdkDropList
-        (cdkDropListDropped)="tabDropped.emit($event.item.data); isHighlighted = false"
+        (cdkDropListDropped)="$event.isPointerOverContainer && !app.consumedTabDrops.has($event.event) && tabDropped.emit($event.item.data); isHighlighted = false"
         (cdkDropListEntered)="isHighlighted = true"
         (cdkDropListExited)="isHighlighted = false"
         cdkAutoDropGroup='app-tabs'
@@ -27,15 +27,16 @@ export class SplitTabDropZoneComponent extends SelfPositioningComponent {
     @HostBinding('class.active') isActive = false
     @HostBinding('class.highlighted') isHighlighted = false
 
-    // eslint-disable-next-line @typescript-eslint/no-useless-constructor
     constructor (
         element: ElementRef,
-        app: AppService,
+        public app: AppService,
     ) {
         super(element)
-        this.subscribeUntilDestroyed(app.tabDragActive$, tab => {
+    }
+
+    ngOnInit () {
+        this.subscribeUntilDestroyed(this.app.tabDragActive$, tab => {
             this.isActive = !!tab && this.canActivateFor(tab)
-            this.layout()
         })
     }
 

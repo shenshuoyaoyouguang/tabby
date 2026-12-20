@@ -6,6 +6,7 @@ import { trigger, transition, style, animate, AnimationTriggerMetadata } from '@
 import { AppService, ConfigService, BaseTabComponent, HostAppService, HotkeysService, NotificationsService, Platform, LogService, Logger, SplitTabComponent, SubscriptionContainer, MenuItemOptions, PlatformService, HostWindowService, ResettableTimeout, TranslateService, ThemesService, FullyDefined, CommandLocation, CommandService } from 'tabby-core'
 
 import { BaseSession } from '../session'
+import { DetachedTerminalSession, prepareHandoff, SessionHandoff } from './detachedSession'
 import { TerminalNotification } from '../middleware/oscProcessing'
 
 /** Progress reported via OSC 9;4 is removed if the program doesn't update it for this long */
@@ -74,6 +75,10 @@ export class BaseTerminalTabComponent<P extends BaseTerminalProfile> extends Bas
     ]
 
     session: BaseSession|null = null
+    @Input() sessionHandoffPort?: MessagePort
+    @Input() sessionHandoffId?: string
+    @Input() sessionHandoffSessionId?: string
+    @Input() sessionHandoffCloseWindowOnFailure = true
     savedState?: any
     savedStateIsLive = false
 
@@ -143,6 +148,7 @@ export class BaseTerminalTabComponent<P extends BaseTerminalProfile> extends Bas
     protected binaryOutput = new Subject<Buffer>()
     protected sessionChanged = new Subject<BaseSession|null>()
     protected recentInputs = ''
+    private attachedDecorators: TerminalDecorator[] = []
     private bellPlayer: HTMLAudioElement
     /** When the program last reported progress via OSC 9;4, which takes over from output-based detection */
     private progressReportedAt = 0
@@ -320,7 +326,18 @@ export class BaseTerminalTabComponent<P extends BaseTerminalProfile> extends Bas
         this.frontend = new cls(this.injector)
 
         this.frontendReady$.pipe(first()).subscribe(() => {
-            this.onFrontendReady()
+            if (this.sessionHandoffPort) {
+                void this.attachHandoffSession(this.sessionHandoffPort).catch(error => {
+                    this.logger.error('Could not attach detached session', error)
+                    if (this.sessionHandoffCloseWindowOnFailure) {
+                        this.hostWindow.close()
+                    } else {
+                        this.app.removeFailedHandoffTab(this)
+                    }
+                })
+            } else {
+                this.onFrontendReady()
+            }
         })
 
         this.frontend.resize$.pipe(first()).subscribe(async ({ columns, rows }) => {
@@ -328,13 +345,7 @@ export class BaseTerminalTabComponent<P extends BaseTerminalProfile> extends Bas
             this.frontendReady.next()
             this.frontendReady.complete()
 
-            this.config.enabledServices(this.decorators).forEach(decorator => {
-                try {
-                    decorator.attach(this)
-                } catch (e) {
-                    this.logger.warn('Decorator attach() throws', e)
-                }
-            })
+            this.attachDecorators()
 
             setTimeout(() => {
                 // Send the *current* size, not the one captured when the frontend
@@ -342,7 +353,7 @@ export class BaseTerminalTabComponent<P extends BaseTerminalProfile> extends Bas
                 // the session is still connecting, the captured value would arrive
                 // last and revert the pty to a stale geometry, permanently
                 // desyncing the shell's idea of the terminal size (#11759).
-                if (this.session) {
+                if (this.session && this.frontend) {
                     this.session.resize(this.size.columns, this.size.rows)
                 }
             }, 1000)
@@ -379,21 +390,7 @@ export class BaseTerminalTabComponent<P extends BaseTerminalProfile> extends Bas
             })
         }, 1000)
 
-        this.frontend.bell$.subscribe(() => {
-            if (this.config.store.terminal.bell === 'visual') {
-                this.frontend?.visualBell()
-            }
-            if (this.config.store.terminal.bell === 'audible') {
-                this.bellPlayer.play()
-            }
-            if (this.config.store.terminal.bellFlashFrame) {
-                this.hostWindow.flashFrame()
-            }
-            if (!this.hasFocus) {
-                this.displayActivity()
-            }
-        })
-
+        this.subscribeToBell(this.frontend)
         this.frontend.focus()
 
         this.blurred$.subscribe(() => {
@@ -409,7 +406,149 @@ export class BaseTerminalTabComponent<P extends BaseTerminalProfile> extends Bas
             })
     }
 
+    async prepareSessionHandoff (): Promise<SessionHandoff> {
+        const { session, frontend } = this
+        if (!session?.open || !frontend || !this.frontendIsReady) {
+            throw new Error('Terminal not ready for handoff')
+        }
+        return prepareHandoff(session, () => {
+            // Queue the snapshot between writes so that every chunk appears exactly once.
+            const state = this.frontendWriteLock.then(() => frontend.saveStateForHandoff())
+            this.frontendWriteLock = state.then(() => undefined, () => undefined)
+            return state
+        }, () => {
+            this.detachSessionHandlers()
+            this.detachTermContainerHandlers()
+            this.detachDecorators()
+            void this.frontendWriteLock.finally(() => {
+                if (this.frontend === frontend) {
+                    frontend.destroy()
+                    this.frontend = undefined
+                }
+            })
+        }, () => this.destroy())
+    }
+
+    async restoreSessionHandoff (state: string, resume?: () => { state: string, output: Buffer[] }): Promise<void> {
+        if (!this.session?.open || this.frontend) {
+            throw new Error('Session cannot be restored to this window')
+        }
+        const cls: new (..._) => Frontend = shouldUseWebGL(
+            this.config.store.terminal.frontend,
+            this.config.store.hacks.disableGPU,
+        ) ? XTermWebGLFrontend : XTermFrontend
+        const frontend = new cls(this.injector)
+        this.frontend = frontend
+        await frontend.attach(this.content.nativeElement, this.profile)
+        frontend.configure(this.profile)
+        const returned = resume?.()
+        frontend.restoreState(returned?.state ?? state)
+        for (const data of returned?.output ?? []) {
+            frontend.write(data.toString())
+        }
+        this.frontendIsReady = true
+        this.attachSessionHandlers()
+        this.attachTermContainerHandlers()
+        frontend.alternateScreenActive$.subscribe(value => {
+            this.alternateScreenActive = value
+        })
+        this.subscribeToBell(frontend)
+        frontend.focus()
+        this.trackRecentInputs()
+        this.attachDecorators()
+    }
+
+    private subscribeToBell (frontend: Frontend): void {
+        frontend.bell$.subscribe(() => {
+            if (this.config.store.terminal.bell === 'visual') {
+                frontend.visualBell()
+            }
+            if (this.config.store.terminal.bell === 'audible') {
+                this.bellPlayer.play()
+            }
+            if (this.config.store.terminal.bellFlashFrame) {
+                this.hostWindow.flashFrame()
+            }
+            if (!this.hasFocus) {
+                this.displayActivity()
+            }
+        })
+    }
+
+    private trackRecentInputs (): void {
+        this.input$.subscribe(data => {
+            this.recentInputs += data
+            this.recentInputs = this.recentInputs.substring(this.recentInputs.length - 32)
+        })
+    }
+
+    private attachDecorators (): void {
+        this.attachedDecorators = this.config.enabledServices(this.decorators)
+        for (const decorator of this.attachedDecorators) {
+            try {
+                decorator.attach(this)
+            } catch (error) {
+                this.logger.warn('Decorator attach() throws', error)
+            }
+        }
+    }
+
+    private detachDecorators (): void {
+        const decorators = this.attachedDecorators
+        this.attachedDecorators = []
+        for (const decorator of decorators) {
+            try {
+                decorator.detach(this)
+            } catch (error) {
+                this.logger.warn('Decorator detach() throws', error)
+            }
+        }
+    }
+
+    private snapshotForReturn (): (() => Promise<string>)|undefined {
+        const frontend = this.frontend
+        return frontend ? () => this.frontendWriteLock.then(() => frontend.saveStateForHandoff()) : undefined
+    }
+
+    async prepareSessionReturn (): Promise<boolean> {
+        return this.session instanceof DetachedTerminalSession && this.session.prepareReturn(this.snapshotForReturn())
+    }
+
+    cancelSessionReturn (): void {
+        if (this.session instanceof DetachedTerminalSession) {
+            this.session.cancelReturn()
+        }
+    }
+
+    async returnSessionToOwner (prepared = false): Promise<void> {
+        if (this.session instanceof DetachedTerminalSession) {
+            if (prepared) {
+                // A returned proxy closes locally. Skip normal shell-exit actions during a move.
+                this.detachSessionHandlers()
+                await this.session.commitReturn()
+            }
+            const returned = !this.session.open || await this.session.returnToOwner(this.snapshotForReturn())
+            if (returned && this.sessionHandoffId && this.sessionHandoffSessionId) {
+                this.hostApp.returnDetachedSession(this.sessionHandoffId, this.sessionHandoffSessionId)
+            }
+        }
+    }
+
+    private async attachHandoffSession (port: MessagePort): Promise<void> {
+        const session = new DetachedTerminalSession(this.logger, port)
+        this.savedState = await session.waitForState()
+        this.savedStateIsLive = true
+        this.restoreFrontend()
+        this.setSession(session)
+        session.resize(this.size.columns, this.size.rows)
+        session.acknowledgeAttached()
+    }
+
     protected onFrontendReady (): void {
+        this.restoreFrontend()
+    }
+
+    private restoreFrontend (): void {
         this.frontendIsReady = true
         if (this.savedState) {
             this.frontend!.restoreState(this.savedState)
@@ -420,10 +559,7 @@ export class BaseTerminalTabComponent<P extends BaseTerminalProfile> extends Bas
             }
         }
 
-        this.input$.subscribe(data => {
-            this.recentInputs += data
-            this.recentInputs = this.recentInputs.substring(this.recentInputs.length - 32)
-        })
+        this.trackRecentInputs()
     }
 
     async buildContextMenu (): Promise<MenuItemOptions[]> {
@@ -582,20 +718,19 @@ export class BaseTerminalTabComponent<P extends BaseTerminalProfile> extends Bas
         this.frontend = undefined
         this.content.nativeElement.remove()
         this.detachTermContainerHandlers()
-        this.config.enabledServices(this.decorators).forEach(decorator => {
-            try {
-                decorator.detach(this)
-            } catch (e) {
-                this.logger.warn('Decorator attach() throws', e)
-            }
-        })
+        this.detachDecorators()
         this.output.complete()
         this.binaryOutput.complete()
         this.frontendReady.complete()
 
         super.destroy()
         if (this.session?.open) {
-            await this.session.destroy()
+            if (this.session instanceof DetachedTerminalSession && this.app.isClosingWindow &&
+                this.config.store.appearance.returnDetachedTabsOnClose !== false) {
+                await this.session.returnToOwner()
+            } else {
+                await this.session.destroy()
+            }
         }
     }
 

@@ -27,7 +27,7 @@ import { SplitTabSpannerComponent } from './components/splitTabSpanner.component
 import { SplitTabDropZoneComponent } from './components/splitTabDropZone.component'
 import { SplitTabPaneLabelComponent } from './components/splitTabPaneLabel.component'
 import { UnlockVaultModalComponent } from './components/unlockVaultModal.component'
-import { WelcomeTabComponent } from './components/welcomeTab.component'
+import { WelcomeTabComponent, WelcomeTabRecoveryProvider } from './components/welcomeTab.component'
 import { TransfersMenuComponent } from './components/transfersMenu.component'
 import { ProfileIconComponent } from './components/profileIcon.component'
 import { ProfileTreeComponent } from './components/profileTree.component'
@@ -63,6 +63,7 @@ const PROVIDERS = [
     { provide: Theme, useClass: NewTheme, multi: true },
     { provide: ConfigProvider, useClass: CoreConfigProvider, multi: true },
     { provide: TabRecoveryProvider, useExisting: SplitTabRecoveryProvider, multi: true },
+    { provide: TabRecoveryProvider, useClass: WelcomeTabRecoveryProvider, multi: true },
     { provide: CLIHandler, useClass: ProfileCLIHandler, multi: true },
     { provide: CLIHandler, useClass: LastCLIHandler, multi: true },
     { provide: FileProvider, useClass: VaultFileProvider, multi: true },
@@ -161,7 +162,7 @@ export default class AppModule { // eslint-disable-line @typescript-eslint/no-ex
     ) {
         app.ready$.subscribe(() => {
             config.ready$.toPromise().then(() => {
-                if (config.store.enableWelcomeTab) {
+                if (config.store.enableWelcomeTab && !app.isDetachedWindow) {
                     app.openNewTabRaw({ type: WelcomeTabComponent })
                 }
             })

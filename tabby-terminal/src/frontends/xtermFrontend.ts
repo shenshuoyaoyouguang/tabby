@@ -833,6 +833,15 @@ export class XTermFrontend extends Frontend {
         })
     }
 
+    async saveStateForHandoff (): Promise<string> {
+        await new Promise<void>(resolve => this.xterm.write('', resolve))
+        return this.serializeAddon.serialize({
+            excludeAltBuffer: false,
+            excludeModes: false,
+            scrollback: this.xterm.options.scrollback,
+        })
+    }
+
     restoreState (state: string): void {
         this.xterm.write(state)
     }

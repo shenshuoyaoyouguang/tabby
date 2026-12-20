@@ -1,5 +1,30 @@
 export const BOOTSTRAP_DATA = 'BOOTSTRAP_DATA'
 
+export interface RecoveryToken {
+    [_: string]: any
+    type: string
+    tabIcon?: string|null
+    tabColor?: string|null
+    tabPinned?: boolean
+    tabCustomTitleVisible?: boolean
+}
+
+export interface TabDragPoint {
+    x: number
+    y: number
+}
+
+export interface DetachedTabLaunch {
+    handoffId: string
+    recoveryToken: RecoveryToken
+    terminalState: string
+    viewOnly?: boolean
+    position?: TabDragPoint
+    targetId?: number
+    point?: TabDragPoint
+    sessions?: { id: string, terminalState: string }[]
+}
+
 export interface PluginInfo {
     name: string
     description: string
@@ -19,6 +44,7 @@ export interface BootstrapData {
     executable: string
     isMainWindow: boolean
     windowID: number
+    detachedTab?: DetachedTabLaunch
     installedPlugins: PluginInfo[]
     userPluginsPath: string
 }

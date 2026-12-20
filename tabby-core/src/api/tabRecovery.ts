@@ -1,14 +1,8 @@
 import { BaseTabComponent } from '../components/baseTab.component'
 import { NewTabParameters } from '../services/tabs.service'
+import type { RecoveryToken } from './mainProcess'
 
-export interface RecoveryToken {
-    [_: string]: any
-    type: string
-    tabIcon?: string|null
-    tabColor?: string|null
-    tabPinned?: boolean
-    tabCustomTitleVisible?: boolean
-}
+export type { RecoveryToken } from './mainProcess'
 
 /**
  * Extend to enable recovery for your custom tab.

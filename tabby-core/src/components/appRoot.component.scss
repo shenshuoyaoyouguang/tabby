@@ -65,6 +65,16 @@ $tab-border-radius: 4px;
         flex: none;
         flex-direction: column;
 
+        .insert-before::before, &.insert-at-end::after {
+            inset: 0 0 auto;
+            height: 3px;
+            width: auto;
+        }
+
+        &.insert-at-end::after {
+            top: 100%;
+        }
+
         tab-header {
             flex: 0 0 var(--tabs-height);
         }
@@ -130,9 +140,25 @@ $tab-border-radius: 4px;
     }
 
     &>.tabs {
+        position: relative;
         flex: 0 1 auto;
         display: flex;
         min-width: 0;
+    }
+
+    .insert-before::before, .insert-at-end::after {
+        content: '';
+        position: absolute;
+        z-index: 2;
+        pointer-events: none;
+        background: var(--bs-primary);
+        inset: 0 auto 0 0;
+        width: 3px;
+        height: auto;
+    }
+
+    .insert-at-end::after {
+        left: 100%;
     }
 
     &>.btn-space {
@@ -192,6 +218,12 @@ $tab-border-radius: 4px;
         height: 100%;
 
         left: -1000%;
+
+        &.tab-drag-preview:not(.content-tab-active) {
+            pointer-events: none;
+            left: 0;
+            z-index: 1;
+        }
 
         &.content-tab-active {
             left: 0;
