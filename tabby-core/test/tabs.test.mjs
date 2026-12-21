@@ -423,6 +423,22 @@ test('Welcome only persists analytics when its toggle was changed', async () => 
     assert.equal(config.store.enableAnalytics, false)
 })
 
+test('Welcome handoff preserves a pending analytics choice through recovery', async () => {
+    const { app, recovery, config } = await fixture()
+    config.store.enableAnalytics = true
+    config.save = async () => {}
+    const source = app.openNewTabRaw({ type: WelcomeTabComponent })
+    source.onEnableAnalyticsChanged(false)
+
+    const recovered = await recovery.recoverTab(await source.getHandoffToken())
+    const moved = app.openNewTabRaw(recovered)
+    assert.equal(moved.enableAnalytics, false)
+    assert.equal(moved.analyticsSettingChanged, true)
+
+    await moved.closeAndDisable()
+    assert.equal(config.store.enableAnalytics, false)
+})
+
 test('Welcome stays out of autosave and window recovery even during close and after undo', async () => {
     storage.tabsRecovery = '[]'
     const { app, config, recovery } = await fixture(true)
@@ -809,7 +825,8 @@ test('tab handoff commits and releases the source only after target attach ackno
     }), restoreSessionHandoff: async () => { await Promise.resolve() } }
     const app = { tabs: [tab], released: null, releaseTab (item, id) { this.released = [item, id] } }
     const hostApp = { async openDetachedTab (launch, attach) {
-        assert.equal(launch.terminalState, 'screen')
+        assert.equal(launch.terminalState, '')
+        assert.equal(launch.sessions[0].terminalState, 'screen')
         const channel = new MessageChannel()
         await attach(channel.port1)
         channel.port1.close()
@@ -945,6 +962,7 @@ test('split handoff preserves every pane and transfers a dedicated channel per l
         async openDetachedTab (launch, attach) {
             const { sessions, recoveryToken } = structuredClone(launch)
             assert.equal(sessions.length, 2)
+            assert.equal(launch.terminalState, '')
             assert.equal(recoveryToken.focusedPane, 0)
             assert.equal(recoveryToken.maximizedPane, 0)
             assert.deepEqual(recoveryToken.children.map(child => child.sessionHandoffIndex), [0, 1])

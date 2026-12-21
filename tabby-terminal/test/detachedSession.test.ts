@@ -249,6 +249,7 @@ describe('cross-window terminal handoff', () => {
     })
 
     it('does not acknowledge a return without a valid owner snapshot', async t => {
+        t.mock.timers.enable({ apis: ['setTimeout'] })
         const owner = new TestSession()
         const { port1, port2 } = new MessageChannel()
         t.after(async () => { port1.close(); port2.close(); await owner.destroy() })
@@ -259,7 +260,19 @@ describe('cross-window terminal handoff', () => {
         view.acknowledgeAttached()
         await attached
         handoff.commit()
-        assert.equal(await view.prepareReturn(), false)
+        const invalidReturnState = new Promise<any>(resolve => {
+            const onMessage = message => {
+                if (message.type === 'return-state') {
+                    port1.off('message', onMessage)
+                    resolve(message)
+                }
+            }
+            port1.on('message', onMessage)
+        })
+        const pendingReturn = view.prepareReturn()
+        assert.equal((await invalidReturnState).state, undefined)
+        t.mock.timers.tick(2000)
+        assert.equal(await pendingReturn, false)
         await view.destroy()
         assert.deepEqual(handoff.resume(), { state: 'original screen', output: [] })
     })

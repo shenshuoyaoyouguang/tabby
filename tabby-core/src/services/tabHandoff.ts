@@ -133,7 +133,7 @@ export class TabHandoff {
             const launch = {
                 handoffId: id,
                 recoveryToken,
-                terminalState: handoffs[0].terminalState,
+                terminalState: '',
                 sessions,
                 position,
             }

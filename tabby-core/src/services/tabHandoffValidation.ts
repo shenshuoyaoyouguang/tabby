@@ -1,14 +1,26 @@
 // 每个窗格对应一个会话，限制单次 IPC 需要处理的会话和布局节点数量。
 export const maxHandoffSessions = 1024
 
-// Bound the serialized state/token payload across all panes to keep one handoff from
-// consuming excessive memory or IPC time while still allowing large terminal screens.
 export const maxHandoffPayloadBytes = 16 * 1024 * 1024
 
+// Count raw UTF-8 string values without JSON-escaping terminal control characters.
 export function isWithinHandoffPayloadLimit (value: unknown): boolean {
+    const encoder = new TextEncoder()
+    let stringBytes = 0
+
     try {
-        const serialized = JSON.stringify(value)
-        return !!serialized && new TextEncoder().encode(serialized).byteLength <= maxHandoffPayloadBytes
+        const serialized = JSON.stringify(value, (_key, item) => {
+            if (typeof item !== 'string') {
+                return item
+            }
+            const length = encoder.encode(item).byteLength
+            stringBytes += length
+            if (stringBytes > maxHandoffPayloadBytes) {
+                throw new Error('Handoff payload exceeds the size limit')
+            }
+            return 'x'.repeat(length)
+        })
+        return encoder.encode(serialized).byteLength <= maxHandoffPayloadBytes
     } catch {
         return false
     }

@@ -254,6 +254,19 @@ test('非法 sessions 不创建 handoff、不占用 ID、不向目标投递', as
     assert.equal(validation.isWithinHandoffPayloadLimit('x'.repeat(validation.maxHandoffPayloadBytes - 2)), true)
     assert.equal(validation.isWithinHandoffPayloadLimit('x'.repeat(validation.maxHandoffPayloadBytes - 1)), false)
     assert.equal(validation.isWithinHandoffPayloadLimit('界'.repeat(validation.maxHandoffPayloadBytes / 3)), false)
+    assert.equal(validation.isWithinHandoffPayloadLimit('\x1b'.repeat(validation.maxHandoffPayloadBytes / 2)), true)
+    assert.equal(validation.isWithinHandoffPayloadLimit('\x1b'.repeat(validation.maxHandoffPayloadBytes)), false)
+    const cyclic: any = {}
+    cyclic.self = cyclic
+    assert.equal(validation.isWithinHandoffPayloadLimit(cyclic), false)
+
+    const singlePane = fixture()
+    assert.equal(await singlePane.open({
+        terminalState: '',
+        sessions: [{ id: 'single', terminalState: 'x'.repeat(9 * 1024 * 1024) }],
+    }), true)
+    singlePane.release()
+
     const oversized = fixture()
     let destinationOpens = 0
     oversized.application.newWindow = async () => {

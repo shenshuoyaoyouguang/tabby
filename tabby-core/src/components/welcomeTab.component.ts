@@ -16,7 +16,7 @@ import { LocaleService } from '../services/locale.service'
 export class WelcomeTabComponent extends BaseTabComponent {
     enableGlobalHotkey = true
     enableAnalytics: boolean = this.config.store.enableAnalytics
-    private analyticsSettingChanged = false
+    analyticsSettingChanged = false
     allLanguages = LocaleService.allLanguages
     private closingAndDisabling = false
 
@@ -35,6 +35,7 @@ export class WelcomeTabComponent extends BaseTabComponent {
             type: 'welcome-handoff',
             enableGlobalHotkey: this.enableGlobalHotkey,
             enableAnalytics: this.enableAnalytics,
+            analyticsSettingChanged: this.analyticsSettingChanged,
         }
     }
 
@@ -70,6 +71,7 @@ interface WelcomeHandoffToken extends RecoveryToken {
     type: 'welcome-handoff'
     enableGlobalHotkey: boolean
     enableAnalytics: boolean
+    analyticsSettingChanged?: boolean
 }
 
 @Injectable()
@@ -78,7 +80,7 @@ export class WelcomeTabRecoveryProvider extends TabRecoveryProvider<WelcomeTabCo
         return token.type === 'welcome-handoff'
     }
 
-    async recover ({ enableGlobalHotkey, enableAnalytics }: WelcomeHandoffToken) {
-        return { type: WelcomeTabComponent, inputs: { enableGlobalHotkey, enableAnalytics } }
+    async recover ({ enableGlobalHotkey, enableAnalytics, analyticsSettingChanged }: WelcomeHandoffToken) {
+        return { type: WelcomeTabComponent, inputs: { enableGlobalHotkey, enableAnalytics, analyticsSettingChanged } }
     }
 }
