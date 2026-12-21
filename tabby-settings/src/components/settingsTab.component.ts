@@ -2,7 +2,7 @@
 import { marker as _ } from '@biesbjerg/ngx-translate-extract-marker'
 import * as yaml from 'js-yaml'
 import { debounce } from 'utils-decorators/dist/esm/debounce/debounce'
-import { Component, Inject, Input, HostBinding, Injector } from '@angular/core'
+import { Component, Inject, Injectable, Input, HostBinding, Injector } from '@angular/core'
 import {
     ConfigService,
     BaseTabComponent,
@@ -15,6 +15,8 @@ import {
     AppService,
     LocaleService,
     TranslateService,
+    RecoveryToken,
+    TabRecoveryProvider,
 } from 'tabby-core'
 
 import { SettingsTabProvider } from '../api'
@@ -33,6 +35,8 @@ export class SettingsTabComponent extends BaseTabComponent {
     Platform = Platform
     configDefaults: any
     configFile: string
+    private savedConfigFile: string
+    private pendingConfigWrites = 0
     isShellIntegrationInstalled = false
     checkingForUpdate = false
     updateAvailable = false
@@ -62,7 +66,10 @@ export class SettingsTabComponent extends BaseTabComponent {
         this.configDefaults = yaml.dump(config.getDefaults())
 
         const onConfigChange = () => {
-            this.configFile = config.readRaw()
+            // writeRaw 在重载前也会发出变更通知，期间保留编辑器和已保存的基准文本。
+            if (!this.pendingConfigWrites) {
+                this.syncConfigFile(this.savedConfigFile)
+            }
             this.padWindowControls = hostApp.platform === Platform.macOS
                 && config.store.appearance.tabsLocation !== 'top'
         }
@@ -100,9 +107,24 @@ export class SettingsTabComponent extends BaseTabComponent {
         }
     }
 
-    saveConfigFile () {
-        if (this.isConfigFileValid()) {
-            this.config.writeRaw(this.configFile)
+    async saveConfigFile () {
+        if (!this.isConfigFileValid()) {
+            return
+        }
+        const draft = this.configFile
+        this.pendingConfigWrites++
+        try {
+            await this.config.writeRaw(draft)
+            this.syncConfigFile(draft)
+        } finally {
+            this.pendingConfigWrites--
+        }
+    }
+
+    private syncConfigFile (previous: string) {
+        this.savedConfigFile = this.config.readRaw()
+        if (this.configFile === previous) {
+            this.configFile = this.savedConfigFile
         }
     }
 
@@ -125,9 +147,43 @@ export class SettingsTabComponent extends BaseTabComponent {
         this.checkingForUpdate = false
     }
 
+    async getHandoffToken (): Promise<SettingsHandoffToken> {
+        return {
+            type: 'settings-handoff',
+            activeTab: this.activeTab,
+            showConfigDefaults: this.showConfigDefaults,
+            configFile: this.pendingConfigWrites || this.configFile !== this.savedConfigFile ? this.configFile : undefined,
+        }
+    }
+
     showReleaseNotes () {
         this.app.openNewTabRaw({
             type: ReleaseNotesComponent,
         })
+    }
+}
+
+interface SettingsHandoffToken extends RecoveryToken {
+    type: 'settings-handoff'
+    activeTab?: string
+    showConfigDefaults: boolean
+    configFile?: string
+}
+
+@Injectable()
+export class SettingsTabRecoveryProvider extends TabRecoveryProvider<SettingsTabComponent> {
+    async applicableTo (token: RecoveryToken) {
+        return token.type === 'settings-handoff'
+    }
+
+    async recover ({ activeTab, showConfigDefaults, configFile }: SettingsHandoffToken) {
+        return {
+            type: SettingsTabComponent,
+            inputs: {
+                activeTab,
+                showConfigDefaults,
+                ...(configFile !== undefined ? { configFile } : {}),
+            },
+        }
     }
 }

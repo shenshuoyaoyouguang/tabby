@@ -89,6 +89,7 @@ export abstract class Frontend {
     abstract cancelSearch (): void
 
     abstract saveState (): any
+    saveStateForHandoff (): Promise<any> { return Promise.resolve(this.saveState()) }
     abstract restoreState (state: string): void
 
     abstract supportsBracketedPaste (): boolean

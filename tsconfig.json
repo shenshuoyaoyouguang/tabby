@@ -33,6 +33,7 @@
         "../../app/node_modules/*",
         "./app/node_modules/*"
       ],
+      "tabby-core/typings/*": ["../../tabby-core/src/*"],
       "tabby-*": ["../../tabby-*/src"],
     }
   },

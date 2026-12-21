@@ -32,6 +32,7 @@ title-bar(
             && !config.store.showProfileTree')
             .tabs(
                 cdkDropList,
+                [class.insert-at-end]='incomingTabIndex === app.tabs.length',
                 [cdkDropListOrientation]='(config.store.appearance.tabsLocation == "top" || config.store.appearance.tabsLocation == "bottom") ? "horizontal" : "vertical"',
                 (cdkDropListDropped)='onTabsReordered($event)',
                 cdkAutoDropGroup='app-tabs'
@@ -39,6 +40,7 @@ title-bar(
                 tab-header(
                     *ngFor='let tab of app.tabs; let idx = index',
                     [index]='idx',
+                    [class.insert-before]='incomingTabIndex === idx',
                     [tab]='tab',
                     [active]='tab == app.activeTab',
                     [@animateTab]='{value: "in", params: {size: targetTabSize}}',

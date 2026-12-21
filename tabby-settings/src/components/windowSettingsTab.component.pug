@@ -396,6 +396,16 @@ h3.mt-4(translate) Tabs
         (ngModelChange)='config.save();',
     )
 
+.form-line(*ngIf='hostApp.platform !== Platform.Web')
+    .header
+        .title(translate) Return detached tabs to the main window when closing their window
+        .description(translate) Turn off to disconnect the sessions instead
+
+    toggle(
+        [(ngModel)]='config.store.appearance.returnDetachedTabsOnClose',
+        (ngModelChange)='config.save();',
+    )
+
 h3.mt-4(translate) Panes
 
 .form-line()

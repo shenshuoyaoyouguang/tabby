@@ -24,13 +24,13 @@ profile-icon(
     cdkDrag,
     cdkDragRootElement='tab-header',
     [cdkDragData]='tab',
-    (cdkDragStarted)='onTabDragStart(tab)',
-    (cdkDragEnded)='onTabDragEnd()',
+    (cdkDragStarted)='onTabDragStart($event)',
+    (cdkDragEnded)='onTabDragEnd($event)',
 ) {{tab.customTitle || tab.title}}
 
 .buttons
     button(*ngIf='!config.store.terminal.hideTabOptionsButton',(click)='onContextMenu($event)') !{require('../icons/tab-options.svg')}
 
-    button(*ngIf='!config.store.terminal.hideCloseButton && !tab.effectivelyPinned',(click)='app.closeTab(tab, true)') &times;
+    button(*ngIf='!config.store.terminal.hideCloseButton && !tab.effectivelyPinned',(click)='$event.stopPropagation(); app.closeTab(tab)') &times;
 
 ng-content

@@ -1,10 +1,11 @@
 import colors from 'ansi-colors'
 import * as ZModem from 'zmodem.js'
-import { Observable, filter, first } from 'rxjs'
+import { Observable, concat, filter, first, timer } from 'rxjs'
 import { EnvironmentInjector, inject, Injectable } from '@angular/core'
 import { TerminalDecorator } from '../api/decorator'
 import { BaseTerminalTabComponent } from '../api/baseTerminalTab.component'
 import { SessionMiddleware } from '../api/middleware'
+import type { BaseSession } from '../session'
 import { LogService, Logger, PlatformService, FileUpload, TranslateService } from 'tabby-core'
 
 const SPACER = '            '
@@ -328,20 +329,15 @@ class ZModemMiddleware extends SessionMiddleware {
 @Injectable()
 export class ZModemDecorator extends TerminalDecorator {
     #injector = inject(EnvironmentInjector)
+    private readonly decoratedSessions = new WeakSet<BaseSession>()
 
     attach (terminal: BaseTerminalTabComponent<any>): void {
-        setTimeout(() => {
-            this.attachToSession(terminal)
-            this.subscribeUntilDetached(terminal, terminal.sessionChanged$.subscribe(() => {
-                this.attachToSession(terminal)
-            }))
-        })
-    }
-
-    private attachToSession (terminal: BaseTerminalTabComponent<any>) {
-        if (!terminal.session) {
-            return
-        }
-        terminal.session.middleware.unshift(this.#injector.runInContext(() => new ZModemMiddleware()))
+        this.subscribeUntilDetached(terminal, concat(timer(0), terminal.sessionChanged$).subscribe(() => {
+            const { session } = terminal
+            if (session && !this.decoratedSessions.has(session)) {
+                session.middleware.unshift(this.#injector.runInContext(() => new ZModemMiddleware()))
+                this.decoratedSessions.add(session)
+            }
+        }))
     }
 }

@@ -1,6 +1,7 @@
 import colors from 'ansi-colors'
 import { Injectable } from '@angular/core'
-import { TerminalDecorator, BaseTerminalTabComponent, XTermFrontend, SessionMiddleware } from 'tabby-terminal'
+import { concat, timer } from 'rxjs'
+import { TerminalDecorator, BaseTerminalTabComponent, BaseSession, XTermFrontend, SessionMiddleware } from 'tabby-terminal'
 import { SSHProfile, SSHTabComponent, PasswordStorageService } from 'tabby-ssh'
 import { SudoPromptMatcher } from './promptMatcher'
 
@@ -79,17 +80,12 @@ export class AutoSudoPasswordMiddleware extends SessionMiddleware {
 
 @Injectable()
 export class AutoSudoPasswordDecorator extends TerminalDecorator {
+    private readonly decoratedSessions = new WeakSet<BaseSession>()
+
     constructor (
         private ps: PasswordStorageService,
     ) {
         super()
-    }
-
-    private attachToSession (tab: SSHTabComponent) {
-        if (!tab.session) {
-            return
-        }
-        tab.session.middleware.unshift(new AutoSudoPasswordMiddleware(tab.profile, this.ps))
     }
 
     attach (tab: BaseTerminalTabComponent<any>): void {
@@ -97,11 +93,12 @@ export class AutoSudoPasswordDecorator extends TerminalDecorator {
             return
         }
 
-        setTimeout(() => {
-            this.attachToSession(tab)
-            this.subscribeUntilDetached(tab, tab.sessionChanged$.subscribe(() => {
-                this.attachToSession(tab)
-            }))
-        })
+        this.subscribeUntilDetached(tab, concat(timer(0), tab.sessionChanged$).subscribe(() => {
+            const { session } = tab
+            if (session && !this.decoratedSessions.has(session)) {
+                session.middleware.unshift(new AutoSudoPasswordMiddleware(tab.profile, this.ps))
+                this.decoratedSessions.add(session)
+            }
+        }))
     }
 }

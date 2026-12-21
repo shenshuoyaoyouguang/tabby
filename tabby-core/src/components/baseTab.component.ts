@@ -32,6 +32,9 @@ export abstract class BaseTabComponent extends BaseComponent {
      */
     parent: BaseTabComponent|null = null
 
+    /** Transient view state for cross-window moves, never included in autosave. */
+    getHandoffToken? (): Promise<RecoveryToken>
+
     /**
      * Current tab title
      */

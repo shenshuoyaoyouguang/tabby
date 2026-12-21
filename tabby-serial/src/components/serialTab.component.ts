@@ -69,10 +69,12 @@ export class SerialTabComponent extends ConnectableTerminalTabComponent<SerialPr
     }
 
     protected attachSessionHandlers () {
-        this.attachSessionHandler(this.session!.serviceMessage$, msg => {
-            this.write(`\r\n${colors.black.bgWhite(' Serial ')} ${msg}\r\n`)
-            this.session?.resize(this.size.columns, this.size.rows)
-        })
+        if (this.session instanceof SerialSession) {
+            this.attachSessionHandler(this.session.serviceMessage$, msg => {
+                this.write(`\r\n${colors.black.bgWhite(' Serial ')} ${msg}\r\n`)
+                this.session?.resize(this.size.columns, this.size.rows)
+            })
+        }
         super.attachSessionHandlers()
     }
 
