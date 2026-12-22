@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url'
 import ts from 'typescript'
 
 const TABBY_CORE_STUB = `
+export { SftpLocalFilesError, SftpLocalOperationContext, SFTP_LOCAL_FILES_PROVIDER, SFTP_LOCAL_OPERATION_CONTEXT_PROVIDER, resolveSftpLocalGeneration } from '${new URL('../tabby-core/src/api/sftpLocalFiles.ts', import.meta.url).href}'
 export class SubscriptionContainer {
     constructor () { this.subscriptions = [] }
     addSubscription (s) { this.subscriptions.push(s) }
