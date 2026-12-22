@@ -202,7 +202,32 @@ function sameFile (a: PreviewFile, b: PreviewFile): boolean {
 }
 
 function stableDuringRead (a: PreviewFile, b: PreviewFile): boolean {
-    return !!a.fingerprint && !!b.fingerprint && sameMetadata(a, b) && a.fingerprint === b.fingerprint
+    return sameMetadata(a, b) && a.fingerprint === b.fingerprint
+}
+
+async function readBytes (source: PreviewSource, file: PreviewFile, options: ReadOptions): Promise<Uint8Array> {
+    const bytes = new Uint8Array(file.size)
+    const handle = await source.openRead(options)
+    try {
+        for (let offset = 0; offset < bytes.length;) {
+            options.signal.throwIfAborted()
+            const size = Math.min(READ_CHUNK, bytes.length - offset)
+            const chunk = await handle.read(size)
+            options.signal.throwIfAborted()
+            if (!chunk.length || chunk.length > size) {
+                throw new PreviewError('changed')
+            }
+            bytes.set(chunk, offset)
+            offset += chunk.length
+        }
+    } finally {
+        await handle.close()
+    }
+    return bytes
+}
+
+function sameBytes (a: Uint8Array, b: Uint8Array): boolean {
+    return a.length === b.length && a.every((byte, index) => byte === b[index])
 }
 
 export async function readSFTPPreview (
@@ -227,28 +252,24 @@ export async function readSFTPPreview (
         return undefined
     }
 
-    const bytes = new Uint8Array(file.size)
-    const handle = await source.openRead(options)
-    try {
-        for (let offset = 0; offset < bytes.length;) {
-            options.signal.throwIfAborted()
-            const size = Math.min(READ_CHUNK, bytes.length - offset)
-            const chunk = await handle.read(size)
-            options.signal.throwIfAborted()
-            if (!chunk.length || chunk.length > size) {
-                throw new PreviewError('changed')
-            }
-            bytes.set(chunk, offset)
-            offset += chunk.length
-        }
-    } finally {
-        await handle.close()
-    }
+    const bytes = await readBytes(source, file, options)
     options.signal.throwIfAborted()
     const after = await source.stat(options)
     options.signal.throwIfAborted()
     if (!stableDuringRead(file, after)) {
         throw new PreviewError('changed')
+    }
+    if (!file.fingerprint) {
+        // SFTP servers often report mtimes with one-second precision. A second
+        // bounded read verifies the content when stat metadata cannot prove it
+        // stayed unchanged during the first read.
+        const verification = await readBytes(source, after, options)
+        options.signal.throwIfAborted()
+        const verifiedAfter = await source.stat(options)
+        options.signal.throwIfAborted()
+        if (!stableDuringRead(after, verifiedAfter) || !sameBytes(bytes, verification)) {
+            throw new PreviewError('changed')
+        }
     }
     return { file, content: parseContent(bytes, type) }
 }

@@ -189,7 +189,7 @@ test('detects file changes during read and cancels reads safely', async () => {
     assert.equal(abortCloses, 1)
 })
 
-test('unversioned files fail closed, while changed metadata during a read is rejected', async () => {
+test('unversioned files can be previewed after a matching verification read', async () => {
     let opens = 0
     const unversioned: PreviewSource = {
         stat: async ({ signal, deadline, queue }) => {
@@ -206,9 +206,9 @@ test('unversioned files fail closed, while changed metadata during a read is rej
             return { read: async () => new Uint8Array([65]), close: async () => undefined }
         },
     }
-    await assert.rejects(readSFTPPreview(unversioned, 'notes.txt', readOptions()),
-        error => error instanceof PreviewError && error.problem === 'changed')
-    assert.equal(opens, 1)
+    const preview = await readSFTPPreview(unversioned, 'notes.txt', readOptions())
+    assert.equal(preview?.content.kind === 'text' && preview.content.text, 'A')
+    assert.equal(opens, 2)
 
     let stats = 0
     const rewritten = sourceFor(new TextEncoder().encode('before'), () => ({
@@ -217,6 +217,20 @@ test('unversioned files fail closed, while changed metadata during a read is rej
     await assert.rejects(readSFTPPreview(rewritten, 'notes.txt', readOptions()),
         error => error instanceof PreviewError && error.problem === 'changed')
     assert.equal(rewritten.closed, 1)
+})
+
+test('unversioned previews reject content that changes between bounded verification reads', async () => {
+    let opens = 0
+    const source: PreviewSource = {
+        stat: async () => ({ ...baseFile, size: 3, fingerprint: undefined }),
+        openRead: async () => {
+            const snapshot = new TextEncoder().encode(opens++ === 0 ? 'one' : 'two')
+            return { read: async () => snapshot, close: async () => undefined }
+        },
+    }
+    await assert.rejects(readSFTPPreview(source, 'notes.txt', readOptions()),
+        error => error instanceof PreviewError && error.problem === 'changed')
+    assert.equal(opens, 2)
 })
 
 const drain = () => new Promise<void>(resolve => setImmediate(resolve))
@@ -295,7 +309,7 @@ test('follow stats on schedule, rereads changed content, and retains stale conte
     assert.deepEqual(disposed, ['ok', 'updated', 'updated'])
 })
 
-test('unversioned files fail closed during initial and follow reads', async t => {
+test('follow mode rereads unversioned files with unchanged coarse metadata', async t => {
     t.mock.timers.enable({ apis: ['setTimeout'] })
     let content = 'one', automatic = false, reads = 0
     const source: PreviewSource = {
@@ -326,17 +340,17 @@ test('unversioned files fail closed during initial and follow reads', async t =>
     })
     preview.refresh()
     await drain()
-    assert.equal(preview.content, undefined)
-    assert.equal(preview.problem, 'changed')
-    assert.equal(reads, 1)
+    assert.equal(preview.content, 'one')
+    assert.equal(preview.problem, undefined)
+    assert.equal(reads, 2, 'an unversioned file is read twice to verify a stable snapshot')
     content = 'two'
     automatic = true
     preview.setFollow(true)
     t.mock.timers.tick(2_000)
     await drain()
-    assert.equal(reads, 2)
-    assert.equal(preview.content, undefined)
-    assert.equal(preview.problem, 'changed')
+    assert.equal(reads, 4, 'follow mode does not deduplicate using coarse metadata')
+    assert.equal(preview.content, 'two')
+    assert.equal(preview.problem, undefined)
     preview.close()
 })
 
