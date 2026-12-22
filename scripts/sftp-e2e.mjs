@@ -134,7 +134,12 @@ await runInterruptible(async signal => {
             await file('preview.txt').click()
             const preview = window.locator('ngb-modal-window').filter({ hasText: 'Read-only preview' })
             await preview.waitFor({ state: 'visible' })
-            await preview.locator('.preview-text').waitFor({ state: 'visible' })
+            try {
+                await preview.locator('.preview-text').waitFor({ state: 'visible' })
+            } catch (error) {
+                console.error('SFTP preview did not load text:', (await preview.innerText().catch(() => '<unavailable>')).slice(0, 2000))
+                throw error
+            }
             assert.equal((await preview.locator('.preview-text').textContent())?.trim(), 'first preview')
             await preview.getByRole('checkbox', { name: 'Follow updates' }).check()
             await updateFile('preview.txt', 'followed preview update')
