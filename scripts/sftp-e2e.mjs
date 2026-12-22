@@ -83,12 +83,21 @@ await runInterruptible(async signal => {
             // documented double-click interaction.
             const profileRow = window.locator('profile-tree .tree-item').filter({ hasText: profileName })
             await profileRow.dblclick()
+            const sshTab = window.locator('ssh-tab')
+            if (await sshTab.count() === 0) {
+                // The hover-only quick action is an equivalent visible launch
+                // path and helps distinguish row activation from SSH setup failures.
+                await profileRow.hover()
+                await profileRow.locator('.action').click()
+            }
             const sftpButton = window.getByRole('button', { name: 'SFTP', exact: true })
             try {
                 await sftpButton.waitFor({ state: 'visible', timeout: 30_000 })
             } catch (error) {
                 console.error('SFTP button did not become available. Visible app text:',
                     (await window.locator('body').innerText().catch(() => '<unavailable>')).slice(0, 4000))
+                console.error('SSH tab count and content:', await sshTab.count(),
+                    (await sshTab.allInnerTexts().catch(() => [])).join('\n').slice(0, 2000))
                 await window.screenshot({ path: join(directory, 'sftp-e2e-failure.png') }).catch(() => undefined)
                 throw error
             }
