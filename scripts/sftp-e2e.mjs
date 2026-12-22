@@ -66,11 +66,12 @@ await runInterruptible(async signal => {
         signal.throwIfAborted()
         const desktop = await electron.launch({
             executablePath: require('electron'),
-            args: [appPath, `--user-data-dir=${userData}`],
+            args: [appPath, `--user-data-dir=${userData}`, '--enable-logging=stderr'],
             cwd,
             env: { ...process.env, TABBY_DEV: '1', TABBY_CONFIG_DIRECTORY: configDirectory, TABBY_PLUGINS: '', XDG_CONFIG_HOME: configDirectory },
             timeout: 30_000,
         })
+        desktop.on('console', message => console.log(`[electron] ${message.text()}`))
         try {
             const downloadPath = join(downloads, 'preview.txt')
             // Only the native OS picker is replaced. File transfer still uses the real desktop provider and OpenSSH.
