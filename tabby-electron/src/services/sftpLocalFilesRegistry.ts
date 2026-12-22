@@ -73,7 +73,7 @@ export class ElectronSftpLocalFilesRegistry implements SftpLocalFilesProvider {
             return grant
         }
         const run = async <T>(handle: SftpLocalRootGrant, capability: Capability, action: (grant: Grant) => Promise<T>): Promise<T> => {
-            const grant = grantFor(handle?.grantId, capability)
+            const grant = grantFor(handle.grantId, capability)
             try {
                 return await action(grant)
             } catch (error) {
@@ -181,7 +181,7 @@ export class ElectronSftpLocalFilesRegistry implements SftpLocalFilesProvider {
             }),
             // No portable fingerprint-conditional local replacement primitive.
             writeApprovedExisting: async handle => {
-                grantFor(handle?.grantId, 'replace')
+                grantFor(handle.grantId, 'replace')
                 throw new SftpLocalFilesError('local-capability-unsupported')
             },
         }

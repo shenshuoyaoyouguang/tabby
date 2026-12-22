@@ -230,6 +230,8 @@ export class SSHTabComponent extends ConnectableTerminalTabComponent<SSHProfile>
                     remotePromise ??= sshSession.openSFTP(syncSftpOwner)
                     remoteGeneration = sshSession.sftpCoordinator.generation
                     const sftp = await remotePromise
+                    // The awaited SFTP open can outlive the current owner generation.
+                    // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition
                     if (signal.aborted || !this.sessionOwnerContext.isCurrent(generation)) {
                         await sftp.close()
                         throw new Error('SSH connection changed')

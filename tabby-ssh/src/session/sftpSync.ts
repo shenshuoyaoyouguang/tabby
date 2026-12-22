@@ -166,7 +166,7 @@ export class SftpSync {
             throw new SyncError('invalid-remote-root')
         }
         if (!['local-to-remote', 'remote-to-local', 'two-way'].includes(options.direction) ||
-            typeof options.grant?.grantId !== 'string' || !options.grant.grantId) {
+            typeof options.grant.grantId !== 'string' || !options.grant.grantId) {
             throw new SyncError('invalid-configuration')
         }
         this.budget = { ...defaults, ...options.budget }
