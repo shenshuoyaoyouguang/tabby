@@ -50,7 +50,7 @@ await runInterruptible(async signal => {
         const root = env.TABBY_SFTP_FIXTURE_ROOT
         const keyData = Buffer.from(env.TABBY_SFTP_FIXTURE_HOST_KEY, 'base64')
         await writeFile(join(configDirectory, 'config.yaml'), JSON.stringify({
-            language: 'en-US', enableWelcomeTab: false, enableAnalytics: false,
+            language: 'en-US', enableWelcomeTab: false, showProfileTree: true, enableAnalytics: false,
             enableAutomaticUpdates: false, recoverTabs: false,
             accessibility: { animations: false },
             profiles: [{
@@ -66,11 +66,12 @@ await runInterruptible(async signal => {
         signal.throwIfAborted()
         const desktop = await electron.launch({
             executablePath: require('electron'),
-            args: [appPath, `--user-data-dir=${userData}`, 'profile', profileName],
+            args: [appPath, `--user-data-dir=${userData}`, '--enable-logging=stderr'],
             cwd,
             env: { ...process.env, TABBY_DEV: '1', TABBY_CONFIG_DIRECTORY: configDirectory, TABBY_PLUGINS: '', XDG_CONFIG_HOME: configDirectory },
             timeout: 30_000,
         })
+        desktop.on('console', message => console.log(`[electron] ${message.text()}`))
         try {
             const downloadPath = join(downloads, 'preview.txt')
             // Only the native OS picker is replaced. File transfer still uses the real desktop provider and OpenSSH.
@@ -79,7 +80,52 @@ await runInterruptible(async signal => {
             }, downloadPath)
             const window = await desktop.firstWindow({ timeout: 20_000 })
             window.setDefaultTimeout(10_000)
-            await window.getByRole('button', { name: 'SFTP', exact: true }).click()
+            await window.setViewportSize({ width: 1440, height: 900 })
+            window.on('console', message => console.log(`[renderer:${message.type()}] ${message.text()}`))
+            window.on('pageerror', error => console.error('[renderer:pageerror]', error))
+            // Launch the configured SSH profile through the profile tree's
+            // documented double-click interaction.
+            const profileRow = window.locator('profile-tree .tree-item').filter({ hasText: profileName })
+            console.log('Configured SSH profile row count:', await profileRow.count())
+            await profileRow.dblclick()
+            const sshTab = window.locator('ssh-tab')
+            const sshTabHeader = window.locator('tab-header').filter({ hasText: profileName })
+            const sftpButton = sshTab.locator('terminal-toolbar button').filter({ hasText: 'SFTP' })
+            try {
+                // Wait for the SSH session to finish connecting before selecting
+                // its tab, since inactive tabs keep their toolbar hidden.
+                await sftpButton.waitFor({ state: 'attached', timeout: 30_000 })
+                await sftpButton.click({ force: true })
+                await sftpButton.waitFor({ state: 'visible', timeout: 30_000 })
+            } catch (error) {
+                console.error('SFTP button did not become available. Visible app text:',
+                    (await window.locator('body').innerText().catch(() => '<unavailable>')).slice(0, 4000))
+                console.error('SSH tab count and content:', await sshTab.count(),
+                    (await sshTab.allInnerTexts().catch(() => [])).join('\n').slice(0, 2000))
+                console.error('SSH toolbar state:', {
+                    activeHeaderClass: await sshTabHeader.getAttribute('class').catch(() => null),
+                    toolbarCount: await sshTab.locator('terminal-toolbar').count(),
+                    buttonLabels: await sshTab.locator('button').allTextContents().catch(() => []),
+                })
+                const sftpButtonElement = sshTab.locator('terminal-toolbar button').filter({ hasText: 'SFTP' })
+                console.error('SFTP button element state:', {
+                    count: await sftpButtonElement.count(),
+                    visible: await sftpButtonElement.first().isVisible().catch(() => false),
+                    ancestors: await sftpButtonElement.first().evaluate(element => {
+                        const result = []
+                        let node = element
+                        while (node && result.length < 6) {
+                            const style = getComputedStyle(node)
+                            result.push({ tag: node.tagName, className: node.className, display: style.display, visibility: style.visibility, opacity: style.opacity })
+                            node = node.parentElement
+                        }
+                        return result
+                    }).catch(() => []),
+                })
+                await window.screenshot({ path: join(directory, 'sftp-e2e-failure.png') }).catch(() => undefined)
+                throw error
+            }
+            await sftpButton.click()
             const panel = window.locator('sftp-panel')
             await panel.locator('.breadcrumb').dblclick()
             const remotePath = panel.locator('.header input[type=text]')
@@ -88,10 +134,17 @@ await runInterruptible(async signal => {
             const file = (name) => panel.getByRole('button', { name, exact: true })
             await file('preview.txt').click()
             const preview = window.locator('ngb-modal-window').filter({ hasText: 'Read-only preview' })
-            await preview.locator('pre').filter({ hasText: 'first preview' }).waitFor()
+            await preview.waitFor({ state: 'visible' })
+            try {
+                await preview.locator('.preview-text').waitFor({ state: 'visible' })
+            } catch (error) {
+                console.error('SFTP preview did not load text:', (await preview.innerText().catch(() => '<unavailable>')).slice(0, 2000))
+                throw error
+            }
+            assert.equal((await preview.locator('.preview-text').textContent())?.trim(), 'first preview')
             await preview.getByRole('checkbox', { name: 'Follow updates' }).check()
             await updateFile('preview.txt', 'followed preview update')
-            await preview.locator('pre').filter({ hasText: 'followed preview update' }).waitFor()
+            await preview.getByText('followed preview update', { exact: true }).waitFor({ state: 'visible' })
             await preview.getByRole('button', { name: 'Download', exact: true }).click()
 
             const expected = 'followed preview update\n'
@@ -108,7 +161,7 @@ await runInterruptible(async signal => {
             const externalEntry = file('external-update.txt')
             assert.equal(await externalEntry.count(), 0)
             await updateFile('external-update.txt', 'external file')
-            await panel.getByRole('button', { name: 'Refresh', exact: true }).click()
+            await panel.locator('.header > button').first().click()
             await externalEntry.waitFor()
             await panel.getByRole('button', { name: 'Close SFTP panel', exact: true }).click()
             await panel.waitFor({ state: 'detached' })

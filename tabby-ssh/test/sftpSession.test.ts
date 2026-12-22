@@ -58,7 +58,7 @@ function rig () {
         async activateChannel () { return channel }
         async disconnect () { initialized.resolve(); sftp.closed$.next() }
     }
-    const native = { AuthenticatedSSHClient, SFTPFileType: { Directory: 1, Symlink: 2 }, OPEN_READ: 1, OPEN_WRITE: 2, OPEN_CREATE: 8 }
+    const native = { AuthenticatedSSHClient, SFTPFileType: { Directory: 0, File: 1, Symlink: 2 }, OPEN_READ: 1, OPEN_WRITE: 2, OPEN_CREATE: 8 }
     const { SFTPSession } = load('../src/session/sftp.ts', {
         russh: native, './sftpPublish': publication, './sftpCoordinator': { SFTPCoordinator },
     })
@@ -70,6 +70,22 @@ function rig () {
     session.ssh = client
     return { session, client, initialized, sftp, channel }
 }
+
+test('directory entries map russh v3 type values without a runtime enum export', async () => {
+    const { session, initialized, sftp } = rig()
+    initialized.resolve()
+    sftp.readDirectory = async () => [
+        { name: 'folder', metadata: { type: 0, size: 0 } },
+        { name: 'link', metadata: { type: 2, size: 0 } },
+        { name: 'file', metadata: { type: 1, size: 3 } },
+    ] as any
+    const wrapper = await session.openSFTP()
+    assert.deepEqual((await wrapper.readdir('/root')).map(item => [item.name, item.isDirectory, item.isRegularFile, item.isSymlink]), [
+        ['folder', true, false, false], ['link', false, false, true], ['file', false, true, false],
+    ])
+    await wrapper.close()
+    await session.destroy()
+})
 
 test('concurrent SSH openSFTP calls share initialization and one connection coordinator', async () => {
     const { session, client, initialized } = rig()

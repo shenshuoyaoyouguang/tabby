@@ -11,6 +11,10 @@ jobs:
         with:
           path: packages
           merge-multiple: true
+      - name: Install package validators
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y file libarchive-tools rpm zstd
       - name: Verify packages and publish stable release
         working-directory: packages
         shell: bash
@@ -29,7 +33,15 @@ jobs:
           for file in "${files[@]}"; do
             test -s "$file" || { echo "Missing package: $file"; exit 1; }
             case "$file" in
+              *.AppImage)
+                file -b "$file" | grep -Eq '^ELF (32|64)-bit LSB .*executable' ;;
               *.deb) test "$(dpkg-deb -f "$file" Version)" = "$version" ;;
+              *.rpm) test "$(rpm -qp --qf '%{VERSION}' "$file")" = "$version" ;;
+              *.pacman)
+                zstd -t "$file"
+                bsdtar -xOf "$file" .PKGINFO | grep -Fx "pkgname = tabby"
+                bsdtar -xOf "$file" .PKGINFO | grep -Eq "^pkgver = ${version}(-|$)" ;;
+              *.exe) file -b "$file" | grep -Eq '^PE32(\\+)? executable' ;;
               *.zip) unzip -tq "$file" ;;
               *.tar.gz) tar -tzf "$file" >/dev/null ;;
             esac

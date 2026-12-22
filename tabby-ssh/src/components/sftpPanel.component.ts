@@ -434,7 +434,7 @@ export class SFTPPanelComponent implements OnDestroy {
     }
 
     private isEditableTextFile (item: SFTPFile): boolean {
-        if (item.isDirectory || item.isSymlink || (item.mode & C.S_IFMT) !== C.S_IFREG) { return false }
+        if (!item.isRegularFile || item.isDirectory || item.isSymlink) { return false }
         return supportsTextPreview(item.name)
     }
 
@@ -499,7 +499,7 @@ export class SFTPPanelComponent implements OnDestroy {
                     modified: file.modified,
                     isDirectory: file.isDirectory,
                     isSymlink: file.isSymlink,
-                    isRegularFile: (file.mode & C.S_IFMT) === C.S_IFREG,
+                    isRegularFile: file.isRegularFile,
                 }
             },
             openRead: ({ signal, deadline, queue }) => this.sftp.open(item.fullPath, OPEN_READ, this.operationOptions(signal, deadline, queue)),

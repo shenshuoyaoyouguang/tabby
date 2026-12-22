@@ -154,7 +154,7 @@ jobs:
       if: matrix.build-arch == 'x64'
 
     - name: Upload symbols (amd64 only)
-      if: github.repository == 'Eugeny/tabby' && matrix.build-arch == 'x64'
+      if: github.repository == 'Eugeny/tabby' && github.event_name == 'push' && matrix.build-arch == 'x64'
       run: |
         sudo npm install -g @sentry/cli --unsafe-perm
         ./scripts/sentry-upload.mjs
@@ -405,7 +405,7 @@ jobs:
         # DEBUG: electron-builder,electron-builder:*
 
     - name: Upload symbols
-      if: github.repository == 'Eugeny/tabby'
+      if: github.repository == 'Eugeny/tabby' && github.event_name == 'push'
       run: |
         npm install @sentry/cli
         node scripts/sentry-upload.mjs

@@ -11,11 +11,17 @@ import { SFTPCoordinator, SFTPOperation, SFTPOperationOptions } from './sftpCoor
 // SSH_FXF_EXCL in SFTP v3. russh accepts this flag but does not export it.
 const OPEN_EXCLUSIVE = 0x20
 const TRANSFER_DEADLINE_MS = 24 * 60 * 60 * 1000
+// russh declares SftpFileType as a const enum, so it is erased from the
+// JavaScript module and cannot be read from the namespace at runtime.
+const SFTP_DIRECTORY_TYPE = 0
+const SFTP_FILE_TYPE = 1
+const SFTP_SYMLINK_TYPE = 2
 
 export interface SFTPFile {
     name: string
     fullPath: string
     isDirectory: boolean
+    isRegularFile: boolean
     isSymlink: boolean
     mode: number
     size: number
@@ -330,8 +336,9 @@ export class SFTPSession {
         return {
             fullPath: p,
             name: posixPath.basename(p),
-            isDirectory: entry.metadata.type === russh.SFTPFileType.Directory,
-            isSymlink: entry.metadata.type === russh.SFTPFileType.Symlink,
+            isDirectory: entry.metadata.type === SFTP_DIRECTORY_TYPE,
+            isRegularFile: entry.metadata.type === SFTP_FILE_TYPE,
+            isSymlink: entry.metadata.type === SFTP_SYMLINK_TYPE,
             mode: entry.metadata.permissions ?? 0,
             size: entry.metadata.size,
             modified: new Date((entry.metadata.mtime ?? 0) * 1000),
