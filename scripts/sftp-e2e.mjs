@@ -79,7 +79,16 @@ await runInterruptible(async signal => {
             }, downloadPath)
             const window = await desktop.firstWindow({ timeout: 20_000 })
             window.setDefaultTimeout(10_000)
-            await window.getByRole('button', { name: 'SFTP', exact: true }).click()
+            const sftpButton = window.getByRole('button', { name: 'SFTP', exact: true })
+            try {
+                await sftpButton.waitFor({ state: 'visible', timeout: 30_000 })
+            } catch (error) {
+                console.error('SFTP button did not become available. Visible app text:',
+                    (await window.locator('body').innerText().catch(() => '<unavailable>')).slice(0, 4000))
+                await window.screenshot({ path: join(directory, 'sftp-e2e-failure.png') }).catch(() => undefined)
+                throw error
+            }
+            await sftpButton.click()
             const panel = window.locator('sftp-panel')
             await panel.locator('.breadcrumb').dblclick()
             const remotePath = panel.locator('.header input[type=text]')
