@@ -80,9 +80,12 @@ await runInterruptible(async signal => {
             }, downloadPath)
             const window = await desktop.firstWindow({ timeout: 20_000 })
             window.setDefaultTimeout(10_000)
+            window.on('console', message => console.log(`[renderer:${message.type()}] ${message.text()}`))
+            window.on('pageerror', error => console.error('[renderer:pageerror]', error))
             // Launch the configured SSH profile through the profile tree's
             // documented double-click interaction.
             const profileRow = window.locator('profile-tree .tree-item').filter({ hasText: profileName })
+            console.log('Configured SSH profile row count:', await profileRow.count())
             await profileRow.dblclick()
             const sshTab = window.locator('ssh-tab')
             if (await sshTab.count() === 0) {
