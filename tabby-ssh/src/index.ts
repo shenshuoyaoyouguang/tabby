@@ -15,6 +15,7 @@ import { SSHSettingsTabComponent } from './components/sshSettingsTab.component'
 import { SSHTabComponent } from './components/sshTab.component'
 import { SFTPPanelComponent } from './components/sftpPanel.component'
 import { SFTPDeleteModalComponent } from './components/sftpDeleteModal.component'
+import { SFTPPreviewModalComponent } from './components/sftpPreviewModal.component'
 import { KeyboardInteractiveAuthComponent } from './components/keyboardInteractiveAuthPanel.component'
 import { HostKeyPromptModalComponent } from './components/hostKeyPromptModal.component'
 
@@ -56,6 +57,7 @@ import { SSHCommandProvider } from './commands'
         SSHSettingsTabComponent,
         SSHTabComponent,
         SFTPPanelComponent,
+        SFTPPreviewModalComponent,
         KeyboardInteractiveAuthComponent,
         HostKeyPromptModalComponent,
     ],
