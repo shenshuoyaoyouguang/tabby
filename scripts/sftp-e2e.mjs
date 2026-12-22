@@ -160,7 +160,7 @@ await runInterruptible(async signal => {
             const externalEntry = file('external-update.txt')
             assert.equal(await externalEntry.count(), 0)
             await updateFile('external-update.txt', 'external file')
-            await panel.getByRole('button', { name: 'Refresh', exact: true }).click()
+            await panel.locator('.header > button').first().click()
             await externalEntry.waitFor()
             await panel.getByRole('button', { name: 'Close SFTP panel', exact: true }).click()
             await panel.waitFor({ state: 'detached' })
