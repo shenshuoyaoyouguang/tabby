@@ -133,10 +133,12 @@ await runInterruptible(async signal => {
             const file = (name) => panel.getByRole('button', { name, exact: true })
             await file('preview.txt').click()
             const preview = window.locator('ngb-modal-window').filter({ hasText: 'Read-only preview' })
-            await preview.locator('pre').filter({ hasText: 'first preview' }).waitFor()
+            await preview.waitFor({ state: 'visible' })
+            await preview.locator('.preview-text').waitFor({ state: 'visible' })
+            assert.equal((await preview.locator('.preview-text').textContent())?.trim(), 'first preview')
             await preview.getByRole('checkbox', { name: 'Follow updates' }).check()
             await updateFile('preview.txt', 'followed preview update')
-            await preview.locator('pre').filter({ hasText: 'followed preview update' }).waitFor()
+            await preview.getByText('followed preview update', { exact: true }).waitFor({ state: 'visible' })
             await preview.getByRole('button', { name: 'Download', exact: true }).click()
 
             const expected = 'followed preview update\n'
