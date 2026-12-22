@@ -6,8 +6,8 @@ import { first } from 'rxjs'
 
 import { ConnectableTerminalProfile } from './interfaces'
 import { BaseTerminalTabComponent } from './baseTerminalTab.component'
-import { GetRecoveryTokenOptions, ProfilesService, RecoveryToken } from 'tabby-core'
 import { DetachedTerminalSession } from './detachedSession'
+import { GetRecoveryTokenOptions, ProfilesService, RecoveryToken } from 'tabby-core'
 
 
 /**
