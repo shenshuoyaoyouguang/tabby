@@ -5,12 +5,12 @@ import { SFTPCoordinator } from '../src/session/sftpCoordinator.ts'
 const options = (coordinator: SFTPCoordinator, extra = {}) => ({ owner: {}, generation: coordinator.generation, ...extra })
 const tick = () => new Promise(resolve => setImmediate(resolve))
 const deferred = () => {
-    let resolve!: () => void
+    let resolve: () => void = () => undefined
     const promise = new Promise<void>(r => { resolve = r })
     return { promise, resolve }
 }
 
-test('connection budgets are two transfers, one listing, three exec and four queued requests', async () => {
+test('connection budgets are two transfers, one listing, three exec and thirty-two queued requests', async () => {
     const coordinator = new SFTPCoordinator()
     const active = await Promise.all([
         coordinator.acquire('transfer', options(coordinator)),
@@ -21,7 +21,7 @@ test('connection budgets are two transfers, one listing, three exec and four que
         coordinator.acquire('exec', options(coordinator)),
     ])
     await assert.rejects(coordinator.acquire('exec', options(coordinator, { lane: 'control', queue: false })), { code: 'busy' })
-    const queued = Array.from({ length: 4 }, () => coordinator.acquire('transfer', options(coordinator)))
+    const queued = Array.from({ length: 32 }, () => coordinator.acquire('transfer', options(coordinator)))
     await assert.rejects(coordinator.acquire('transfer', options(coordinator)), { code: 'busy' })
     await assert.rejects(coordinator.acquire('listing', options(coordinator)), { code: 'busy' })
     await Promise.all(active.map(operation => operation.release()))
@@ -52,6 +52,17 @@ test('same destination paths are serialized across different owners', async () =
     assert.equal(started, false)
     await first.release()
     await (await next).release()
+})
+
+test('directory path locks cover child operations without matching sibling prefixes', async () => {
+    const coordinator = new SFTPCoordinator()
+    const directory = await coordinator.acquire('transfer', options(coordinator, { paths: ['/root/dir'] }))
+    const child = coordinator.acquire('transfer', options(coordinator, { paths: ['/root/dir/file'] }))
+    const sibling = await coordinator.acquire('transfer', options(coordinator, { paths: ['/root/dir-old/file'] }))
+    await tick()
+    await sibling.release()
+    await directory.release()
+    await (await child).release()
 })
 
 test('queued cancellation removes the request without starting it or consuming a slot', async () => {
@@ -108,6 +119,22 @@ test('invalidation rejects stale generations and waits for late handles and nati
     await (await coordinator.acquire('transfer', options(coordinator))).release()
 })
 
+test('whenReady observes invalidation started while it awaited an initially empty barrier', async () => {
+    const coordinator = new SFTPCoordinator(), cleanup = deferred()
+    const operation = await coordinator.acquire('transfer', options(coordinator))
+    operation.track(() => cleanup.promise)
+    operation.signal.addEventListener('abort', () => { void operation.release() }, { once: true })
+    let ready = false
+    const waiting = coordinator.whenReady().then(() => { ready = true })
+    const invalidating = coordinator.invalidate()
+    await tick()
+    assert.equal(ready, false)
+    cleanup.resolve()
+    await invalidating
+    await waiting
+    assert.equal(ready, true)
+})
+
 test('deadline cancellation closes resources and is distinguished from explicit cancellation', async () => {
     const coordinator = new SFTPCoordinator()
     const operation = await coordinator.acquire('transfer', options(coordinator, { deadline: Date.now() + 10 }))
@@ -118,6 +145,34 @@ test('deadline cancellation closes resources and is distinguished from explicit 
     await operation.release()
     assert.equal(closed, true)
     await assert.rejects(coordinator.acquire('transfer', options(coordinator, { deadline: NaN })), { code: 'deadline' })
+})
+
+test('deadlines longer than the Node timer limit are rescheduled until their absolute time', async t => {
+    const maxDelay = 0x7fffffff
+    t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 0 })
+    const coordinator = new SFTPCoordinator()
+    const operation = await coordinator.acquire('transfer', options(coordinator, { deadline: maxDelay + 1500 }))
+    t.mock.timers.tick(maxDelay)
+    assert.doesNotThrow(() => operation.check())
+    t.mock.timers.tick(1499)
+    assert.doesNotThrow(() => operation.check())
+    t.mock.timers.tick(1)
+    assert.throws(() => operation.check(), { code: 'deadline' })
+    await operation.release()
+})
+
+test('release drains resources registered by late native opens', async () => {
+    const coordinator = new SFTPCoordinator(), closing = deferred()
+    const operation = await coordinator.acquire('transfer', options(coordinator))
+    operation.track(async () => { await closing.promise })
+    let lateClosed = false
+    const releasing = operation.release()
+    await tick()
+    const lateCleanup = operation.track(async () => { lateClosed = true })
+    closing.resolve()
+    await releasing
+    await lateCleanup()
+    assert.equal(lateClosed, true)
 })
 
 test('cleanup failure is reported and prevents reuse of the uncertain connection', async () => {

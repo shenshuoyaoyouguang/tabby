@@ -1,6 +1,6 @@
 import * as C from 'constants'
 import { posix as path } from 'path'
-import { Component, Input, Output, EventEmitter } from '@angular/core'
+import { Component, Input, Output, EventEmitter, OnDestroy } from '@angular/core'
 import { FileUpload, DirectoryUpload, DirectoryDownload, MenuItemOptions, NotificationsService, PlatformService, CommandService, CommandLocation } from 'tabby-core'
 import { SFTPSession, SFTPFile } from '../session/sftp'
 import { SSHSession } from '../session/ssh'
@@ -17,7 +17,7 @@ interface PathSegment {
     templateUrl: './sftpPanel.component.pug',
     styleUrls: ['./sftpPanel.component.scss'],
 })
-export class SFTPPanelComponent {
+export class SFTPPanelComponent implements OnDestroy {
     @Input() session: SSHSession
     @Output() closed = new EventEmitter<void>()
     sftp: SFTPSession
@@ -31,6 +31,7 @@ export class SFTPPanelComponent {
     showFilter = false
     filterText = ''
     private navigationGeneration = 0
+    private destroyed = false
 
     constructor (
         private ngbModal: NgbModal,
@@ -41,12 +42,26 @@ export class SFTPPanelComponent {
 
     async ngOnInit (): Promise<void> {
         this.sftp = await this.session.openSFTP()
+        if (this.destroyed) {
+            await this.sftp.close()
+            return
+        }
         try {
             await this.navigate(this.path)
         } catch (error) {
             console.warn('Could not navigate to', this.path, ':', error)
             this.notifications.error(error.message)
             await this.navigate('/')
+        }
+    }
+
+    ngOnDestroy (): void {
+        this.destroyed = true
+        const sftp = this.sftp as SFTPSession|undefined
+        if (sftp) {
+            void sftp.close().catch(error => {
+                this.notifications.error(error instanceof Error ? error.message : String(error))
+            })
         }
     }
 

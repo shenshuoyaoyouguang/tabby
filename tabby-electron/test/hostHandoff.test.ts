@@ -126,6 +126,20 @@ test('open 在 invoke 返回前传递 onPort 的异常并取消交接', async t 
     assert.deepEqual(sent, [['app:cancel-detached-tab', tab.handoffId]])
 })
 
+test('open 超时后等待端口附加完成再关闭端口', async t => {
+    const attached = Promise.withResolvers<void>()
+    const { result, sent, deliver } = fixture(t, 'open', () => attached.promise)
+    const port = deliver()
+    await flush()
+    t.mock.timers.tick(30000)
+    await assert.rejects(Promise.race([result, flush('pending')]), /timed out/)
+    assert.equal(port.close.mock.callCount(), 0)
+    attached.resolve()
+    await flush()
+    assert.equal(port.close.mock.callCount(), 1)
+    assert.deepEqual(sent, [['app:cancel-detached-tab', tab.handoffId]])
+})
+
 test('open 在窗口已关闭时不再向 onPort 交付端口', async t => {
     const { ipc, result, sent, deliver, onPort } = fixture(t, 'open')
     ipc.emit('host:detached-session-window-closed', {}, tab.handoffId)

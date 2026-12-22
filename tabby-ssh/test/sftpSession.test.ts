@@ -12,7 +12,7 @@ const logger = { debug: () => undefined, info: () => undefined, warn: () => unde
 const injector = { get: () => ({ create: () => logger }) }
 const tick = () => new Promise(resolve => setImmediate(resolve))
 const deferred = () => {
-    let resolve!: () => void
+    let resolve: () => void = () => undefined
     const promise = new Promise<void>(r => { resolve = r })
     return { promise, resolve }
 }
@@ -85,6 +85,43 @@ test('concurrent SSH openSFTP calls share initialization and one connection coor
     assert.deepEqual(a.publishCapabilities, { exclusiveCreate: false, atomicNoReplaceRename: false, conditionalReplace: false })
     await a.close()
     await b.close()
+    await session.destroy()
+})
+
+test('listing operations hold their requested path against transfers from another wrapper', async () => {
+    const { session, initialized, sftp } = rig()
+    initialized.resolve()
+    const listing = await session.openSFTP(), transfer = await session.openSFTP()
+    const cases = [
+        { method: 'readdir', nativeMethod: 'readDirectory', result: [] },
+        { method: 'readlink', nativeMethod: 'readlink', result: 'target' },
+        { method: 'stat', nativeMethod: 'stat', result: { type: 0, size: 1 } },
+    ]
+    for (const item of cases) {
+        const native = deferred()
+        let listingStarted = false, transferStarted = false
+        ;(sftp as any)[item.nativeMethod] = async () => {
+            listingStarted = true
+            await native.promise
+            return item.result
+        }
+        sftp.open = async () => {
+            transferStarted = true
+            return { read: async () => new Uint8Array(), writeAll: async () => undefined, shutdown: async () => undefined }
+        }
+        const runningListing = (listing as any)[item.method]('/shared')
+        await tick()
+        assert.equal(listingStarted, true)
+        const runningTransfer = transfer.open('/shared', 1)
+        await tick()
+        assert.equal(transferStarted, false)
+        native.resolve()
+        await runningListing
+        await (await runningTransfer).close()
+        assert.equal(transferStarted, true)
+    }
+    await listing.close()
+    await transfer.close()
     await session.destroy()
 })
 
@@ -224,6 +261,60 @@ test('successful downloads also await handle close before reporting completion',
     await session.destroy()
 })
 
+test('uploads and downloads use a transfer deadline longer than the queue default', async () => {
+    const { session, initialized, sftp } = rig()
+    initialized.resolve()
+    Object.assign(sftp, { rename: async () => undefined })
+    const wrapper = await session.openSFTP()
+    const deadlines: number[] = []
+    const acquire = wrapper.coordinator.acquire.bind(wrapper.coordinator)
+    wrapper.coordinator.acquire = async (kind, options) => {
+        if (kind === 'transfer') { deadlines.push(options.deadline ?? 0) }
+        return acquire(kind, options)
+    }
+    const before = Date.now()
+    await wrapper.download('/download', {
+        isCancelled: () => false, write: async () => undefined, close: () => undefined,
+        setStatus: () => undefined, cancel: () => undefined,
+    })
+    await wrapper.upload('/upload', {
+        isCancelled: () => false, read: async () => new Uint8Array(), close: () => undefined,
+        setStatus: () => undefined, cancel: () => undefined,
+    })
+    assert.equal(deadlines.length, 2)
+    assert.ok(deadlines.every(deadline => deadline - before > 23 * 60 * 60 * 1000))
+    await wrapper.close()
+    await session.destroy()
+})
+
+test('cancellation stops the upload fallback before it inspects or removes remote files', async () => {
+    const { session, initialized, sftp } = rig()
+    initialized.resolve()
+    const controller = new AbortController()
+    let renameCalls = 0, statCalls = 0, listingCalls = 0, removeCalls = 0
+    Object.assign(sftp, {
+        rename: async () => {
+            renameCalls++
+            controller.abort()
+            throw new Error('rename failed')
+        },
+        stat: async () => { statCalls++; return { type: 0, size: 1 } },
+        readDirectory: async () => { listingCalls++; return [] },
+        removeFile: async () => { removeCalls++ },
+    })
+    const wrapper = await session.openSFTP()
+    await assert.rejects(wrapper.upload('/target', {
+        isCancelled: () => false, read: async () => new Uint8Array(), close: () => undefined,
+        setStatus: () => undefined, cancel: () => undefined,
+    }, { signal: controller.signal }), { code: 'cancelled' })
+    assert.equal(renameCalls, 1)
+    assert.equal(statCalls, 0)
+    assert.equal(listingCalls, 0)
+    assert.equal(removeCalls, 0)
+    await wrapper.close()
+    await session.destroy()
+})
+
 test('destroy waits for late SFTP initialization and rejects the stale wrappers', async () => {
     const { session, client, sftp } = rig()
     let closes = 0
@@ -263,14 +354,30 @@ test('destroy closes and awaits utility channels and SFTP handles from the old g
     assert.equal(session.sftpCoordinator.generation, 1)
 })
 
+test('utility abort and coordinator cleanup share one native channel close', async () => {
+    const { session, channel } = rig()
+    const controller = new AbortController()
+    let closes = 0
+    channel.close = async () => { closes++; channel.closed$.next() }
+    const operation = await session.openExecChannel('true', {
+        owner: {}, generation: session.sftpCoordinator.generation, signal: controller.signal,
+    })
+    controller.abort()
+    await Promise.resolve()
+    await operation.close()
+    await (session.sftpCoordinator as any).invalidate()
+    assert.equal(closes, 1)
+    await session.destroy()
+})
+
 test('exec close is replayed to the caller when a fast command closes during startup', async () => {
     const { session, channel } = rig()
     const nativeClosed = channel.closed$
-    let handedOff = false, requested = false
+    let handedOff = false, requested = false, closeCalls = 0
     channel.requestExec = async () => { requested = true; assert.equal(handedOff, true); nativeClosed.next() }
-    channel.close = async () => { assert.fail('an already closed channel should not be closed again') }
+    channel.close = async () => { closeCalls++ }
     const opened = await session.openExecChannel('true', { owner: {}, generation: 0, onChannel: owned => {
-        handedOff = owned === channel
+        handedOff = owned !== channel && typeof owned.close === 'function'
     } })
     assert.equal(requested, true)
     assert.equal(handedOff, true)
@@ -278,6 +385,7 @@ test('exec close is replayed to the caller when a fast command closes during sta
     opened.closed$.subscribe(() => { events++ })
     assert.equal(events, 1)
     await session.destroy()
+    assert.equal(closeCalls, 0)
 })
 
 test('cancellation after late channel activation invokes the ownership hook before close', async () => {

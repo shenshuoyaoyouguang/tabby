@@ -7,7 +7,7 @@ import { ElectronSftpLocalFilesRegistry } from './sftpLocalFilesRegistry'
 export class ElectronSftpLocalFiles extends ElectronSftpLocalFilesRegistry {
     constructor (electron: ElectronService, hostWindow: ElectronHostWindow) {
         super(async () => {
-            const result = await electron.dialog.showOpenDialog(hostWindow.getWindow(), { properties: ['openDirectory'] })
+            const result = await electron.dialog.showOpenDialog(hostWindow.getWindow(), { properties: ['openDirectory', 'showHiddenFiles'] })
             return result.canceled ? null : result.filePaths[0] ?? null
         })
     }

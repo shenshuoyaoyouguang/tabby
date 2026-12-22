@@ -79,6 +79,43 @@ test('atomic no-replace race keeps the external destination and the temporary re
     assert.deepEqual(files.get('/dir/.temporary'), [1, 2, 3])
 })
 
+test('a successful no-replace rename is committed even if cancellation arrives afterward', async () => {
+    let cancelled = false
+    const files = new Map<string, number[]>()
+    await publishNewFile({
+        kind: 'atomicNoReplaceRename',
+        createTemporary: async directory => ({ path: `${directory}/.temporary`, handle: {
+            write: async chunk => { files.set('/dir/.temporary', [...(files.get('/dir/.temporary') ?? []), ...chunk]) },
+            close: async () => undefined,
+        } }),
+        renameNoReplace: async (source, destination) => {
+            files.set(destination, files.get(source)!)
+            files.delete(source)
+            cancelled = true
+        },
+    }, '/dir/file', chunks(), () => {
+        if (cancelled) { throw new Error('cancelled') }
+    })
+    assert.deepEqual(files.get('/dir/file'), [1, 2, 3])
+    assert.equal(files.has('/dir/.temporary'), false)
+})
+
+test('temporary creation errors are surfaced as unconfirmed without guessing a cleanup path', async () => {
+    let consumed = false
+    async function * input () { consumed = true; yield new Uint8Array([1]) }
+    await assert.rejects(publishNewFile({
+        kind: 'atomicNoReplaceRename',
+        createTemporary: async () => { throw new Error('connection lost after request') },
+        renameNoReplace: async () => assert.fail('no temporary file path was returned'),
+    }, '/dir/file', input()), error => {
+        assert.ok(error instanceof NewFilePublishError)
+        assert.equal(error.code, 'publication-unconfirmed')
+        assert.equal(error.recoveryPath, undefined)
+        return true
+    })
+    assert.equal(consumed, false)
+})
+
 test('cancellation after creation closes the handle but does not delete an unproven path', async () => {
     let checks = 0, closed = 0, writes = 0
     await assert.rejects(publishNewFile({
