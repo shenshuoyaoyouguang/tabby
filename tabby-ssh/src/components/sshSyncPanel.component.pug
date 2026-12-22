@@ -1,0 +1,84 @@
+header.sync-header
+    .sync-title
+        i.fas.fa-arrows-alt-h(aria-hidden='true')
+        h2.h5.mb-0(translate) Safe sync
+    span.sync-state.ms-auto(role='status') {{ statusText | translate }}
+    button.btn.btn-link.btn-sm(type='button', (click)='close($event)', [attr.aria-label]='"Close sync panel" | translate')
+        i.fas.fa-times(aria-hidden='true')
+
+.sync-body
+    p.sync-warning(*ngIf='unavailable', role='status') {{ unavailable | translate }}
+    ng-container(*ngIf='!unavailable || grant')
+        p.sync-warning(translate) Review a dry run before copying. Existing files are never overwritten, and deletions are never automatic.
+        .sync-controls
+            button.btn.btn-secondary.btn-sm(type='button', (click)='authorizeRoot()', [disabled]='!canAuthorize')
+                i.fas.fa-folder-open.me-1(aria-hidden='true')
+                span(translate) Choose local folder
+            span.sync-root(*ngIf='grant; else noGrant', translate) Local folder authorized for this connection
+            ng-template(#noGrant)
+                span.sync-root(translate) No local folder authorized
+            button.btn.btn-outline-danger.btn-sm.ms-auto(type='button', (click)='revoke()', [disabled]='!grant || status === "revoking"', translate) Revoke authorization
+
+        .sync-config
+            label
+                span(translate) Direction
+                select.form-select.form-select-sm([ngModel]='direction', (ngModelChange)='configure("direction", $event)', [disabled]='!grant || busy')
+                    option(value='local-to-remote', translate) Local → remote
+                    option(value='remote-to-local', translate) Remote → local
+                    option(value='two-way', translate) Two-way (preview only)
+            label
+                span(translate) Remote root (absolute path)
+                input.form-control.form-control-sm.sync-path(type='text', [ngModel]='remoteRoot', (ngModelChange)='configure("remoteRoot", $event)', [disabled]='!grant || busy', spellcheck='false')
+            label
+                span(translate) Local subfolder (optional)
+                input.form-control.form-control-sm.sync-path(type='text', [ngModel]='localRoot', (ngModelChange)='configure("localRoot", $event)', [disabled]='!grant || busy', spellcheck='false')
+            button.btn.btn-link.btn-sm(type='button', (click)='configure("remoteRoot", suggestedRemoteRoot)', [disabled]='!grant || busy || remoteRoot === suggestedRemoteRoot', translate) Use SFTP folder
+
+        p.sync-note(*ngIf='writeRestriction') {{ writeRestriction | translate }}
+        .sync-actions
+            button.btn.btn-primary.btn-sm(type='button', (click)='dryRun()', [disabled]='!canScan', translate) Run dry run
+            button.btn.btn-outline-secondary.btn-sm(type='button', (click)='selectAllAdditions()', [disabled]='!canSelect || !additions', translate) Select all additions
+            button.btn.btn-success.btn-sm(type='button', (click)='approveAndRun()', [disabled]='!canSelect || !selectedAdditions.size', translate) Confirm selected additions
+            button.btn.btn-outline-warning.btn-sm(type='button', (click)='pause()', [disabled]='!canPause', translate) Pause
+            button.btn.btn-outline-secondary.btn-sm(type='button', (click)='cancel()', [disabled]='!canCancel', translate) Cancel plan
+
+    p.sync-error(*ngIf='error', role='alert') {{ error }}
+    p.sync-error(*ngIf='recoveryPath', role='alert')
+        span(translate) A partial file may remain. Inspect it before reconnecting:
+        code.ms-1 {{ recoveryPath }}
+    p.sync-note(*ngIf='status === "paused" || status === "cancelled"', translate) Any completed copies remain. Run a new dry run before retrying.
+    p.sync-note(*ngIf='status === "dryRunReady" && !changes.length', translate) No differences found.
+
+    section.change-list(*ngIf='changes.length')
+        .change-list-header
+            h3.h6.mb-0
+                span(translate) Dry-run changes
+                |  ({{ changes.length }})
+            small.sync-root(translate) No files are copied until you confirm additions.
+        table.table.table-sm.mb-0
+            thead
+                tr
+                    th(scope='col', translate) Include
+                    th(scope='col', translate) Path
+                    th(scope='col', translate) Change
+                    th(scope='col', translate) Safety
+            tbody
+                tr(*ngFor='let change of changes', [class.table-warning]='change.kind === "conflict"')
+                    td
+                        input.form-check-input(
+                            *ngIf='change.kind === "new-file"; else notSelectable',
+                            type='checkbox',
+                            [checked]='selectedAdditions.has(change.relative)',
+                            [disabled]='!canSelect',
+                            (change)='toggleAddition(change)',
+                            [attr.aria-label]='"Include {path}" | translate:{path: change.relative}'
+                        )
+                        ng-template(#notSelectable)
+                            span(aria-hidden='true') —
+                    td.sync-path
+                        | {{ change.relative }}
+                        small.d-block.sync-root(*ngIf='change.previousPath')
+                            span(translate) Previous path:
+                            |  {{ change.previousPath }}
+                    td {{ changeText(change) | translate }}
+                    td {{ safetyText(change) | translate }}

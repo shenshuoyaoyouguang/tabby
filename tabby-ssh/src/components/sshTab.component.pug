@@ -25,9 +25,27 @@ terminal-toolbar([tab]='this')
         i.fas.fa-redo
         span(translate) Reconnect
 
-    button.btn.btn-sm.btn-link.me-2((click)='openSFTP()', *ngIf='session && session.open')
+    button.btn.btn-sm.btn-link.me-2((click)='$event.stopPropagation(); openSFTP()', *ngIf='session && session.open')
         i.far.fa-folder-open
         span SFTP
+
+    button.btn.btn-sm.btn-link.me-2(
+        type='button',
+        *ngIf='session?.open || monitorOpened',
+        [attr.aria-expanded]='monitorVisible',
+        (click)='$event.stopPropagation(); toggleMonitor()'
+    )
+        i.fas.fa-heartbeat(aria-hidden='true')
+        span(translate) Monitor
+
+    button.btn.btn-sm.btn-link.me-2(
+        type='button',
+        *ngIf='session?.open || syncPanelOpened',
+        [attr.aria-expanded]='syncPanelVisible',
+        (click)='$event.stopPropagation(); toggleSyncPanel()'
+    )
+        i.fas.fa-exchange-alt(aria-hidden='true')
+        span(translate) Sync
 
     button.btn.btn-sm.btn-link(
         *ngIf='session && session.open && hostApp.platform !== Platform.Web',
@@ -46,6 +64,24 @@ sftp-panel.bg-dark(
     [session]='sshSession!',
     [cwdDetectionAvailable]='session?.supportsWorkingDirectory() ?? false',
     (closed)='sftpPanelVisible = false'
+)
+
+ssh-monitor-panel.bg-dark(
+    *ngIf='monitorOpened',
+    [active]='monitorVisible',
+    [metrics]='monitorMetrics',
+    [source]='profile.options.host',
+    (click)='$event.stopPropagation()',
+    (closed)='monitorVisible = false'
+)
+
+ssh-sync-panel(
+    *ngIf='syncPanelOpened',
+    [hidden]='!syncPanelVisible',
+    [context]='syncContext',
+    [suggestedRemoteRoot]='sftpPath',
+    (click)='$event.stopPropagation()',
+    (closed)='syncPanelVisible = false'
 )
 
 keyboard-interactive-auth-panel.bg-dark(

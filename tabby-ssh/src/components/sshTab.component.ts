@@ -3,7 +3,10 @@ import { marker as _ } from '@biesbjerg/ngx-translate-extract-marker'
 import colors from 'ansi-colors'
 import { Component, Injector, HostListener } from '@angular/core'
 import { NgbModal } from '@ng-bootstrap/ng-bootstrap'
-import { GetRecoveryTokenOptions, Platform, ProfilesService, RecoveryToken } from 'tabby-core'
+import {
+    GetRecoveryTokenOptions, Platform, ProfilesService, RecoveryToken,
+    resolveSftpLocalGeneration, SFTP_LOCAL_OPERATION_CONTEXT_PROVIDER, SftpLocalGeneration, SftpLocalOperationContext,
+} from 'tabby-core'
 import { BaseTerminalTabComponent, ConnectableTerminalTabComponent } from 'tabby-terminal'
 import { SSHService } from '../services/ssh.service'
 import { KeyboardInteractivePrompt, SSHSession } from '../session/ssh'
@@ -11,6 +14,9 @@ import { SSHPortForwardingModalComponent } from './sshPortForwardingModal.compon
 import { SSHProfile } from '../api'
 import { SSHShellSession } from '../session/shell'
 import { SSHMultiplexerService } from '../services/sshMultiplexer.service'
+import { SSHMetrics } from '../session/sshMetrics'
+import { createSFTPSyncRemote, SFTP_SYNC_UNSUPPORTED_REASON } from '../session/sftpSyncRemote'
+import type { SSHSyncContext } from './sshSyncPanel.component'
 
 /** @hidden */
 @Component({
@@ -21,6 +27,7 @@ import { SSHMultiplexerService } from '../services/sshMultiplexer.service'
         require('./sshTab.component.scss'),
     ],
     animations: BaseTerminalTabComponent.animations,
+    providers: [SFTP_LOCAL_OPERATION_CONTEXT_PROVIDER],
 })
 export class SSHTabComponent extends ConnectableTerminalTabComponent<SSHProfile> {
     Platform = Platform
@@ -28,6 +35,12 @@ export class SSHTabComponent extends ConnectableTerminalTabComponent<SSHProfile>
     session: SSHShellSession|null = null
     sftpPanelVisible = false
     sftpPath = '/'
+    monitorOpened = false
+    monitorVisible = false
+    monitorMetrics: Pick<SSHMetrics, 'sample'|'ping'|'traceroute'>|null = null
+    syncPanelOpened = false
+    syncPanelVisible = false
+    syncContext: SSHSyncContext|null = null
     enableToolbar = true
     activeKIPrompt: KeyboardInteractivePrompt|null = null
 
@@ -37,6 +50,7 @@ export class SSHTabComponent extends ConnectableTerminalTabComponent<SSHProfile>
         private ngbModal: NgbModal,
         private profilesService: ProfilesService,
         private sshMultiplexer: SSHMultiplexerService,
+        private sessionOwnerContext: SftpLocalOperationContext,
     ) {
         super(injector)
         this.sessionChanged$.subscribe(() => {
@@ -147,6 +161,8 @@ export class SSHTabComponent extends ConnectableTerminalTabComponent<SSHProfile>
     }
 
     protected onSessionDestroyed (): void {
+        this.monitorMetrics = null
+        this.invalidateSyncContext()
         if (this.frontend) {
             // Session was closed abruptly
             this.write('\r\n' + colors.black.bgWhite(' SSH ') + ` ${this.sshSession?.profile.options.host}: session closed\r\n`)
@@ -155,9 +171,27 @@ export class SSHTabComponent extends ConnectableTerminalTabComponent<SSHProfile>
         }
     }
 
-    private async initializeSessionMaybeMultiplex (multiplex = true): Promise<void> {
-        this.sshSession = await this.setupOneSession(this.injector, this.profile, multiplex)
-        const session = new SSHShellSession(this.injector, this.sshSession, this.profile)
+    private async initializeSessionMaybeMultiplex (generation: SftpLocalGeneration, multiplex: boolean): Promise<void> {
+        const reusedSession = multiplex ? await this.sshMultiplexer.getSession(this.profile) : null
+        const sshSession = await this.setupOneSession(this.injector, this.profile, multiplex)
+        if (!this.sessionOwnerContext.isCurrent(generation)) {
+            // A fresh session created for a stale generation is not owned by another tab.
+            // Do not leave it in the multiplexer after setup has completed.
+            if (!reusedSession) {
+                await sshSession.destroy().catch(() => undefined)
+            }
+            return
+        }
+        this.sshSession = sshSession
+        this.monitorMetrics = new SSHMetrics((command, options) => sshSession.openExecChannel(command, {
+            owner: this,
+            generation: sshSession.sftpCoordinator.generation,
+            signal: options.signal,
+            onChannel: options.onChannel,
+            lane: 'metrics',
+            queue: false,
+        }))
+        const session = new SSHShellSession(this.injector, sshSession, this.profile)
 
         this.setSession(session)
         this.attachSessionHandler(session.serviceMessage$, msg => {
@@ -168,22 +202,90 @@ export class SSHTabComponent extends ConnectableTerminalTabComponent<SSHProfile>
 
         await session.start()
 
-        this.session?.resize(this.size.columns, this.size.rows)
+        if (!(this.session === session && session.open && sshSession.open && this.sessionOwnerContext.isCurrent(generation))) {
+            // A connection can finish starting after this tab has moved to a newer
+            // generation. Dispose the stale shell instead of leaving it multiplexed.
+            await session.destroy().catch(() => undefined)
+            return
+        }
+
+        // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition
+        if (this.session === session && session.open && sshSession.open && this.sessionOwnerContext.isCurrent(generation)) {
+            this.sessionOwnerContext.activateGeneration(generation)
+            const signal = resolveSftpLocalGeneration(generation).signal
+            let remotePromise: ReturnType<SSHSession['openSFTP']>|undefined = undefined
+            let remoteGeneration = sshSession.sftpCoordinator.generation
+            this.syncContext = {
+                local: this.sessionOwnerContext.captureFiles(),
+                coordinator: sshSession.sftpCoordinator,
+                signal,
+                resolveRemote: async () => {
+                    if (signal.aborted || !this.sessionOwnerContext.isCurrent(generation) || !sshSession.open) {
+                        throw new Error('SSH connection changed')
+                    }
+                    if (remotePromise && (!sshSession.sftp || remoteGeneration !== sshSession.sftpCoordinator.generation)) {
+                        remotePromise = undefined
+                    }
+                    remotePromise ??= sshSession.openSFTP(this)
+                    remoteGeneration = sshSession.sftpCoordinator.generation
+                    const sftp = await remotePromise
+                    if (signal.aborted || !this.sessionOwnerContext.isCurrent(generation)) {
+                        await sftp.close()
+                        throw new Error('SSH connection changed')
+                    }
+                    const remote = createSFTPSyncRemote(sftp)
+                    if (!remote) {
+                        remotePromise = undefined
+                        throw new Error(SFTP_SYNC_UNSUPPORTED_REASON)
+                    }
+                    return remote
+                },
+            }
+        }
+        this.session.resize(this.size.columns, this.size.rows)
     }
 
     async initializeSession (): Promise<void> {
+        this.invalidateSyncContext()
+        let generation = this.sessionOwnerContext.beginGeneration()
         await super.initializeSession()
         try {
-            await this.initializeSessionMaybeMultiplex(true)
+            await this.initializeSessionMaybeMultiplex(generation, true)
         } catch {
-            try {
-                await this.initializeSessionMaybeMultiplex(false)
-            } catch (e) {
-                console.error('SSH session initialization failed', e)
-                this.write(colors.black.bgRed(' X ') + ' ' + colors.red(e.message) + '\r\n')
+            if (!this.sessionOwnerContext.isCurrent(generation)) {
                 return
             }
+            generation = this.sessionOwnerContext.beginGeneration()
+            try {
+                await this.initializeSessionMaybeMultiplex(generation, false)
+            } catch (e) {
+                if (this.sessionOwnerContext.isCurrent(generation)) {
+                    this.sessionOwnerContext.invalidate()
+                    console.error('SSH session initialization failed', e)
+                    this.write(colors.black.bgRed(' X ') + ' ' + colors.red(e.message) + '\r\n')
+                }
+            }
         }
+    }
+
+    private invalidateSyncContext (): void {
+        this.sessionOwnerContext.invalidate()
+        this.syncContext = null
+    }
+
+    ngOnDestroy (): void {
+        this.invalidateSyncContext()
+        super.ngOnDestroy()
+    }
+
+    async disconnect (): Promise<void> {
+        this.invalidateSyncContext()
+        await super.disconnect()
+    }
+
+    async destroy (): Promise<void> {
+        this.invalidateSyncContext()
+        await super.destroy()
     }
 
     async getRecoveryToken (options?: GetRecoveryTokenOptions): Promise<RecoveryToken> {
@@ -229,16 +331,42 @@ export class SSHTabComponent extends ConnectableTerminalTabComponent<SSHProfile>
         )).response === 0
     }
 
+    private sftpOpenRequest = 0
+
     async openSFTP (): Promise<void> {
-        this.sftpPath = await this.session?.getWorkingDirectory() ?? this.sftpPath
-        setTimeout(() => {
+        const request = ++this.sftpOpenRequest
+        const session = this.session
+        const cwd = await session?.getWorkingDirectory()
+        if (request === this.sftpOpenRequest && session?.open && this.session === session) {
+            this.sftpPath = cwd ?? this.sftpPath
+            this.monitorVisible = false
+            this.syncPanelVisible = false
             this.sftpPanelVisible = true
-        }, 100)
+        }
+    }
+
+    toggleMonitor (): void {
+        ++this.sftpOpenRequest
+        this.monitorOpened = true
+        this.monitorVisible = !this.monitorVisible
+        this.syncPanelVisible = false
+        this.sftpPanelVisible = false
+    }
+
+    toggleSyncPanel (): void {
+        ++this.sftpOpenRequest
+        this.syncPanelOpened = true
+        this.syncPanelVisible = !this.syncPanelVisible
+        this.monitorVisible = false
+        this.sftpPanelVisible = false
     }
 
     @HostListener('click')
     onClick (): void {
+        ++this.sftpOpenRequest
         this.sftpPanelVisible = false
+        this.monitorVisible = false
+        this.syncPanelVisible = false
     }
 
     protected isSessionExplicitlyTerminated (): boolean {
