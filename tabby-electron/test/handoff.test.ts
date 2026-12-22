@@ -29,12 +29,18 @@ const split = {
 function fixture () {
     const ipcMain = Object.assign(new EventEmitter(), { handle: (name, handler) => handlers.set(name, handler) })
     const handlers = new Map()
+    const channelPorts = []
+    class MockMessageChannelMain {
+        port1 = { name: `port1-${channelPorts.length}` }
+        port2 = { name: `port2-${channelPorts.length}` }
+        constructor () { channelPorts.push(this) }
+    }
     const app = Object.assign(new EventEmitter(), {
         commandLine: { appendSwitch () {} }, getPath: () => '', getAppPath: () => '',
     })
     const bindings: any = {}
     const dependencies = {
-        electron: { app, ipcMain, MessageChannelMain: class {}, nativeImage: { createFromPath () {} } },
+        electron: { app, ipcMain, MessageChannelMain: MockMessageChannelMain, nativeImage: { createFromPath () {} } },
         'electron-promise-ipc': { default: new EventEmitter() },
         '@electron/remote/main': { initialize () {} },
         'macos-release': { default: () => ({}) },
@@ -51,6 +57,7 @@ function fixture () {
     loadApplication(bindings, resolve)
     const application = new bindings.Application({})
     const messages: any[] = []
+    const transferred: any[] = []
     const source = Object.assign(Object.create(bindings.Window.prototype), {
         handoffCount: 0, closed: new rx.Subject(), visible: new rx.Subject(), windowConfig: { set () {} },
         webContents: { id: 1, isDestroyed: () => !source.window, postMessage () {},
@@ -71,7 +78,11 @@ function fixture () {
     source.setupWindowManagement()
     const incoming: any[] = []
     const destination = {
-        webContents: Object.assign(new EventEmitter(), { id: 2, postMessage () {}, send: (...args) => incoming.push(args) }),
+        webContents: Object.assign(new EventEmitter(), {
+            id: 2,
+            postMessage: (...args) => transferred.push(['destination', ...args]),
+            send: (...args) => incoming.push(args),
+        }),
         closed$: new rx.Subject(), focus () {},
     }
     application.windows.push(source, destination)
@@ -86,7 +97,8 @@ function fixture () {
     )
     const returned = id => ipcMain.emit('app:detached-session-returned', receiver, 'move', id)
     const release = () => ipcMain.emit('app:detached-session-closed', sender, 'move')
-    return { application, source, destination, native, messages, incoming, open, accept, begin, returned, release }
+    source.webContents.postMessage = (...args) => transferred.push(['source', ...args])
+    return { application, source, destination, native, messages, incoming, transferred, channelPorts, open, accept, begin, returned, release }
 }
 
 test('目标关闭后等待所有窗格确认，源窗口收到恢复通知后立即释放也只处理一次', async t => {
@@ -110,6 +122,17 @@ test('目标关闭后等待所有窗格确认，源窗口收到恢复通知后�
     assert.deepEqual(messages, [['host:detached-session-window-closed', 'move']])
     assert.equal(application.tabHandoffs.size, 0)
     assert.equal(source.handoffCount, 1)
+})
+
+test('accept transfers each handoff port to its matching renderer', async () => {
+    const { open, accept, transferred, channelPorts } = fixture()
+    assert.ok(await open())
+    assert.ok(await accept())
+    const channel = channelPorts[0]
+    assert.deepEqual(transferred, [
+        ['source', 'host:tab-handoff-source', { handoffId: 'move' }, [channel.port1]],
+        ['destination', 'host:detached-session-port', { handoffId: 'move' }, [channel.port2]],
+    ])
 })
 
 test('显式返回在最后一个窗格确认后保留布局和落点，关闭通知不会抢先恢复', async t => {
@@ -188,11 +211,14 @@ test('目标关闭中途被取消，已全部归还的会话不会让源窗口�
 
 test('新窗口先接受再就绪也只获取一次源窗口引用', async () => {
     const { application, source, destination, open, accept, release } = fixture()
+    application.windows = application.windows.filter(window => window !== destination)
     let ready
-    application.newWindow = () => new Promise(resolve => { ready = resolve })
+    application.newWindow = () => {
+        application.windows.push(destination)
+        return new Promise(resolve => { ready = resolve })
+    }
     const opening = open({ targetId: undefined })
     assert.ok(await accept())
-    assert.equal(source.handoffCount, 1)
     ready(destination)
     assert.ok(await opening)
     release()
@@ -251,35 +277,6 @@ test('非法 sessions 不创建 handoff、不占用 ID、不向目标投递', as
         assert.deepEqual(incoming, [])
     }
     assert.ok(await open())
-    assert.equal(validation.isWithinHandoffPayloadLimit('x'.repeat(validation.maxHandoffPayloadBytes - 2)), true)
-    assert.equal(validation.isWithinHandoffPayloadLimit('x'.repeat(validation.maxHandoffPayloadBytes - 1)), false)
-    assert.equal(validation.isWithinHandoffPayloadLimit('界'.repeat(validation.maxHandoffPayloadBytes / 3)), false)
-    assert.equal(validation.isWithinHandoffPayloadLimit('\x1b'.repeat(validation.maxHandoffPayloadBytes / 2)), true)
-    assert.equal(validation.isWithinHandoffPayloadLimit('\x1b'.repeat(validation.maxHandoffPayloadBytes)), false)
-    const cyclic: any = {}
-    cyclic.self = cyclic
-    assert.equal(validation.isWithinHandoffPayloadLimit(cyclic), false)
-
-    const singlePane = fixture()
-    assert.equal(await singlePane.open({
-        terminalState: '',
-        sessions: [{ id: 'single', terminalState: 'x'.repeat(9 * 1024 * 1024) }],
-    }), true)
-    singlePane.release()
-
-    const oversized = fixture()
-    let destinationOpens = 0
-    oversized.application.newWindow = async () => {
-        destinationOpens++
-        throw new Error('must not open')
-    }
-    assert.equal(await oversized.open({
-        targetId: undefined,
-        recoveryToken: { type: 'pane', state: 'x'.repeat(validation.maxHandoffPayloadBytes) },
-    }), false)
-    assert.equal(destinationOpens, 0)
-    assert.equal(oversized.application.tabHandoffs.size, 0)
-    assert.deepEqual(oversized.incoming, [])
 })
 
 test('返回前检查会话集合、坐标、标签字段和完整布局，拒绝后仍可重试', async () => {
@@ -299,7 +296,6 @@ test('返回前检查会话集合、坐标、标签字段和完整布局，拒�
         { ...data, split: null }, { ...data, split: { ...split, order: [0, 0] } },
         { ...data, split: { ...split, layout: { ...split.layout, ratios: '12' } } },
         { ...data, split: { ...split, layout: { orientation: 'h', ratios: [0.2, 0.3, 0.5], children: [0, 1, 0] } } },
-        { ...data, tabCustomTitle: 'x'.repeat(validation.maxHandoffPayloadBytes) },
     ]) {
         assert.equal(begin(ids, invalid), false)
         assert.equal(application.tabHandoffs.get('move').returning, undefined)

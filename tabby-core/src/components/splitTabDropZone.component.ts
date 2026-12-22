@@ -12,7 +12,7 @@ import { SplitDropZoneInfo, SplitTabComponent } from './splitTab.component'
     template: `
     <div
         cdkDropList
-        (cdkDropListDropped)="onDrop($event)"
+        (cdkDropListDropped)="$event.isPointerOverContainer && !app.consumedTabDrops.has($event.event) && tabDropped.emit($event.item.data); isHighlighted = false"
         (cdkDropListEntered)="isHighlighted = true"
         (cdkDropListExited)="isHighlighted = false"
         cdkAutoDropGroup='app-tabs'

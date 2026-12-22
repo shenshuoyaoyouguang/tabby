@@ -1,8 +1,13 @@
-name: Package-Build
-on: [push, pull_request]
+name: CI
+on:
+  push:
+  pull_request:
+  schedule:
+    - cron: '26 7 * * 4'
 jobs:
   Lint:
     runs-on: ubuntu-24.04
+    if: ${{ github.event_name != 'schedule' }}
 
     steps:
     - name: Checkout
@@ -14,21 +19,19 @@ jobs:
       uses: actions/setup-node@v4.4.0
       with:
         node-version: 22
+        cache: yarn
+        cache-dependency-path: '**/yarn.lock'
 
     - name: Install deps
       run: |
         sudo apt-get update && sudo apt-get install -y libfontconfig1-dev libsecret-1-dev
         npm i -g yarn
-        cd app
-        yarn
-        cd ..
-        rm app/node_modules/.yarn-integrity
         yarn
 
     - name: Test SSH TERM
       run: yarn run test:ssh-term
 
-    - name: Unit tests
+    - name: Unit and web tests
       run: yarn run test:unit
 
     - name: Build typings
@@ -37,107 +40,10 @@ jobs:
     - name: Lint
       run: yarn run lint
 
-  macOS-Build:
-    runs-on: macos-15
-    needs: Lint
-    strategy:
-      matrix:
-        include:
-          - arch: x86_64
-            rust_triple: x86_64-apple-darwin
-          - arch: arm64
-            rust_triple: aarch64-apple-darwin
-      fail-fast: false
-
-    env:
-      ARCH: ${{matrix.arch}}
-      RUST_TARGET_TRIPLE: ${{matrix.rust_triple}}
-
-    steps:
-    - name: Checkout
-      uses: actions/checkout@v4
-      with:
-        fetch-depth: 0
-
-    - name: Installing Node
-      uses: actions/setup-node@v4.4.0
-      with:
-        node-version: 22
-
-    - run: rustup target add ${{matrix.rust_triple}}
-
-    - name: Install deps
-      run: |
-        yarn --network-timeout 1000000
-      env:
-        ARCH: ${{matrix.arch}}
-
-    - name: Webpack
-      run: yarn run build
-
-    - name: Prepackage plugins
-      run: scripts/prepackage-plugins.mjs
-      env:
-        ARCH: ${{matrix.arch}}
-
-    - run: sed -i '' 's/updateInfo = await/\/\/updateInfo = await/g' node_modules/app-builder-lib/out/targets/ArchiveTarget.js
-
-    # Work around electron-builder beta bug
-    - run: ln -s ../../node_modules/electron app/node_modules
-
-    - name: Build and sign packages
-      run: scripts/build-macos.mjs
-      if: github.event_name == 'push' && (github.ref_protected || startsWith(github.ref, 'refs/tags'))
-      env:
-        ARCH: ${{matrix.arch}}
-        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        KEYGEN_TOKEN: ${{ secrets.KEYGEN_TOKEN }}
-        CSC_LINK: ${{ secrets.CSC_LINK }}
-        CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
-        APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-        APPSTORE_USERNAME: ${{ secrets.APPSTORE_USERNAME }}
-        APPSTORE_PASSWORD: ${{ secrets.APPSTORE_PASSWORD }}
-        USE_HARD_LINKS: false
-        # DEBUG: electron-builder,electron-builder:*
-
-    - name: Build packages without signing
-      run: scripts/build-macos.mjs
-      if: "! (github.event_name == 'push' && (github.ref_protected || startsWith(github.ref, 'refs/tags')))"
-      env:
-        ARCH: ${{matrix.arch}}
-        # DEBUG: electron-builder,electron-builder:*
-
-    - name: Upload symbols
-      run: |
-        sudo npm install -g @sentry/cli --unsafe-perm
-        ./scripts/sentry-upload.mjs
-      env:
-        SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
-        SENTRY_ORG: ${{ secrets.SENTRY_ORG }}
-        SENTRY_PROJECT: ${{ secrets.SENTRY_PROJECT }}
-
-    - name: Package artifacts
-      run: |
-        mkdir artifact-dmg
-        mv dist/*.dmg artifact-dmg/
-        mkdir artifact-zip
-        mv dist/*.zip artifact-zip/
-
-    - uses: actions/upload-artifact@master
-      name: Upload DMG
-      with:
-        name: macOS .dmg (${{matrix.arch}})
-        path: artifact-dmg
-
-    - uses: actions/upload-artifact@master
-      name: Upload ZIP
-      with:
-        name: macOS .zip (${{matrix.arch}})
-        path: artifact-zip
-
   Linux-Build:
+    needs: [Lint, ReleaseTagGate]
     runs-on: ${{matrix.os}}
-    needs: Lint
+    if: ${{ github.event_name != 'schedule' && needs.ReleaseTagGate.outputs.stable == 'true' }}
     strategy:
       matrix:
         include:
@@ -175,6 +81,8 @@ jobs:
       uses: actions/setup-node@v4.4.0
       with:
         node-version: 22
+        cache: yarn
+        cache-dependency-path: '**/yarn.lock'
 
     - name: Install FPM
       run: |
@@ -192,7 +100,7 @@ jobs:
       if: matrix.build-arch == 'arm'
 
     - name: Download cached sysroot
-      uses: actions/cache@v3
+      uses: actions/cache@v4
       id: dl-cached-sysroot
       if: matrix.build-arch == 'arm'
       with:
@@ -233,7 +141,7 @@ jobs:
       run: scripts/prepackage-plugins.mjs
 
     - name: Build packages (${{matrix.arch}})
-      run: scripts/build-linux.mjs
+      run: /usr/bin/time -v scripts/build-linux.mjs
       env:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         KEYGEN_TOKEN: ${{ secrets.KEYGEN_TOKEN }}
@@ -246,10 +154,10 @@ jobs:
       if: matrix.build-arch == 'x64'
 
     - name: Upload symbols (amd64 only)
+      if: github.repository == 'Eugeny/tabby' && matrix.build-arch == 'x64'
       run: |
         sudo npm install -g @sentry/cli --unsafe-perm
         ./scripts/sentry-upload.mjs
-      if: matrix.build-arch == 'x64'
       env:
         SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
         SENTRY_ORG: ${{ secrets.SENTRY_ORG }}
@@ -257,7 +165,7 @@ jobs:
 
     - name: Upload packages to packagecloud.io
       uses: TykTechnologies/packagecloud-action@7add92bc6a06914be404cf7fa00a6ccb302e6ac5 # main
-      if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
+      if: github.repository == 'Eugeny/tabby' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
       env:
         PACKAGECLOUD_TOKEN: ${{ secrets.PACKAGECLOUD_TOKEN }}
       with:
@@ -266,37 +174,37 @@ jobs:
         rpmvers: 'el/9 el/8 ol/6 ol/7'
         debvers: 'ubuntu/bionic ubuntu/focal ubuntu/hirsute ubuntu/impish ubuntu/jammy ubuntu/kinetic ubuntu/noble ubuntu/oracular debian/jessie debian/stretch debian/buster debian/bullseye debian/bookworm debian/trixie debian/forky debian/duke debian/forky debian/sid'
 
-    - uses: actions/upload-artifact@master
+    - uses: actions/upload-artifact@v4
       name: Upload AppImage (${{matrix.arch}})
       with:
         name: Linux AppImage (${{matrix.arch}})
         path: dist/*.AppImage
 
-    - uses: actions/upload-artifact@master
+    - uses: actions/upload-artifact@v4
       name: Upload DEB (${{matrix.arch}})
       with:
         name: Linux DEB (${{matrix.arch}})
         path: dist/*.deb
 
-    - uses: actions/upload-artifact@master
+    - uses: actions/upload-artifact@v4
       name: Upload RPM (${{matrix.arch}})
       with:
         name: Linux RPM (${{matrix.arch}})
         path: dist/*.rpm
 
-    - uses: actions/upload-artifact@master
+    - uses: actions/upload-artifact@v4
       name: Upload Pacman Package (${{matrix.arch}})
       with:
         name: Linux Pacman (${{matrix.arch}})
         path: dist/*.pacman
 
-    - uses: actions/upload-artifact@master
+    - uses: actions/upload-artifact@v4
       name: Upload Linux tarball (${{matrix.arch}})
       with:
         name: Linux tarball (${{matrix.arch}})
         path: dist/*.tar.gz
 
-    - uses: actions/upload-artifact@master
+    - uses: actions/upload-artifact@v4
       name: Upload web tarball (amd64 only)
       with:
         name: Web tarball
@@ -304,8 +212,9 @@ jobs:
       if: matrix.build-arch == 'x64'
 
   Windows-Build:
+    needs: [Lint, ReleaseTagGate]
     runs-on: windows-2022
-    needs: Lint
+    if: ${{ github.event_name != 'schedule' && needs.ReleaseTagGate.outputs.stable == 'true' }}
     strategy:
       matrix:
         include:
@@ -318,9 +227,7 @@ jobs:
     env:
       RUST_TARGET_TRIPLE: ${{matrix.rust_triple}}
       ARCH: ${{matrix.arch}}
-      # Branch name that enables DigiCert signing in PR builds for debugging.
-      # Change this value to match the feature branch you want to test signing on.
-      SIGN_ON_BRANCH: signing-debug
+      SIGN_WINDOWS: ${{ github.repository == 'Eugeny/tabby' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/') }}
 
     steps:
     - name: Checkout
@@ -337,7 +244,7 @@ jobs:
         echo "PATH=$newPath" >> $env:GITHUB_ENV
 
     - name: Decode certificate
-      if: (github.event_name == 'push' && startsWith(github.ref, 'refs/tags'))
+      if: env.SIGN_WINDOWS == 'true'
       env:
         SM_CLIENT_CERT_FILE_B64: ${{ secrets.SM_CLIENT_CERT_FILE_B64 }}
       run: |
@@ -347,7 +254,7 @@ jobs:
       shell: bash
 
     - name: Setup Software Trust Manager
-      if: (github.event_name == 'push' && startsWith(github.ref, 'refs/tags'))
+      if: env.SIGN_WINDOWS == 'true'
       uses: digicert/code-signing-software-trust-action@cb502242630f8556eb815a4f9c1e8c64d2a2d2a3 # v1.0.0
       env:
         SM_HOST: ${{ vars.SM_HOST }}
@@ -356,7 +263,7 @@ jobs:
         SM_CLIENT_CERT_PASSWORD: ${{ secrets.SM_CLIENT_CERT_PASSWORD }}
 
     - name: smctl diagnostics
-      if: (github.event_name == 'push' && startsWith(github.ref, 'refs/tags'))
+      if: env.SIGN_WINDOWS == 'true'
       shell: powershell
       env:
         SM_LOG_LEVEL: TRACE
@@ -389,6 +296,8 @@ jobs:
       uses: actions/setup-node@v4.4.0
       with:
         node-version: 22
+        cache: yarn
+        cache-dependency-path: '**/yarn.lock'
 
     - run: rustup target add ${{matrix.rust_triple}}
 
@@ -432,24 +341,34 @@ jobs:
         Copy-Item $built.FullName extras\UAC.exe -Force
         Get-Item extras\UAC.exe | Format-List FullName, Length, LastWriteTime
 
-    - name: Build
-      shell: powershell
+    - name: Install global Yarn/node-gyp and dependencies
+      shell: bash
       run: |
         npm i -g yarn node-gyp
         yarn --network-timeout 1000000
-        yarn run build
-        node scripts/prepackage-plugins.mjs
+      env:
+        ARCH: ${{matrix.arch}}
+
+    - name: Build
+      shell: bash
+      run: yarn run build
+      env:
+        ARCH: ${{matrix.arch}}
+
+    - name: Prepackage plugins
+      shell: bash
+      run: node scripts/prepackage-plugins.mjs
       env:
         ARCH: ${{matrix.arch}}
 
     - name: Build packages without signing
       run: node scripts/build-windows.mjs
-      if: "! (github.event_name == 'push' && (startsWith(github.ref, 'refs/tags')))"
+      if: env.SIGN_WINDOWS != 'true'
       env:
         ARCH: ${{matrix.arch}}
 
     - name: Build and sign packages
-      if: (github.event_name == 'push' && startsWith(github.ref, 'refs/tags'))
+      if: env.SIGN_WINDOWS == 'true'
       shell: powershell
       run: |
         Get-FileHash $env:SM_CLIENT_CERT_FILE -Algorithm MD5
@@ -486,6 +405,7 @@ jobs:
         # DEBUG: electron-builder,electron-builder:*
 
     - name: Upload symbols
+      if: github.repository == 'Eugeny/tabby'
       run: |
         npm install @sentry/cli
         node scripts/sentry-upload.mjs
@@ -537,14 +457,95 @@ jobs:
         mkdir artifact-portable
         mv dist/*-portable-*.zip artifact-portable/
 
-    - uses: actions/upload-artifact@master
+    - uses: actions/upload-artifact@v4
       name: Upload installer
       with:
         name: Windows installer (${{matrix.arch}})
         path: artifact-setup
 
-    - uses: actions/upload-artifact@master
+    - uses: actions/upload-artifact@v4
       name: Upload portable build
       with:
         name: Windows portable build (${{matrix.arch}})
         path: artifact-portable
+
+  ReleaseTagGate:
+    name: Validate stable release tag
+    runs-on: ubuntu-24.04
+    if: github.event_name != 'schedule'
+    outputs:
+      stable: ${{ steps.validate.outputs.stable }}
+    steps:
+      - id: validate
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF" != refs/tags/v* || "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "stable=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "stable=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  Release:
+    needs: [Lint, Linux-Build, Windows-Build, ReleaseTagGate]
+    if: (github.repository == 'Eugeny/tabby' || github.repository == 'zhusha483611-glitch/tabby') && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && needs.ReleaseTagGate.outputs.stable == 'true'
+    permissions:
+      contents: write
+    uses: ./.github/workflows/release.yml
+
+  Docs:
+    runs-on: ubuntu-latest
+    if: ${{ github.repository == 'Eugeny/tabby' && github.event_name == 'push' && github.ref == 'refs/heads/master' && github.actor != 'dependabot[bot]' }}
+    steps:
+    - name: Checkout
+      uses: actions/checkout@v4
+      with:
+        fetch-depth: 0
+
+    - name: Installing Node
+      uses: actions/setup-node@v4.4.0
+      with:
+        node-version: 22
+        cache: yarn
+        cache-dependency-path: '**/yarn.lock'
+
+    - name: Build docs
+      run: |
+        sudo apt update && sudo apt install libfontconfig1-dev
+        yarn
+        yarn run build:typings
+        yarn run docs
+
+    - uses: FirebaseExtended/action-hosting-deploy@e2eda2e106cfa35cdbcf4ac9ddaf6c4756df2c8c # v0
+      if: github.repository == 'Eugeny/tabby'
+      with:
+        repoToken: '${{ secrets.GITHUB_TOKEN }}'
+        firebaseServiceAccount: '${{ secrets.FIREBASE_SERVICE_ACCOUNT_TABBY_DOCS }}'
+        channelId: live
+        projectId: tabby-docs
+
+  Analyze:
+    name: CodeQL Analyze
+    runs-on: ubuntu-latest
+    if: ${{ github.event_name == 'schedule' || (github.event_name == 'push' && github.ref == 'refs/heads/master') || (github.event_name == 'pull_request' && github.base_ref == 'master') }}
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
+    strategy:
+      fail-fast: false
+      matrix:
+        language: ['javascript']
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@v4
+
+    - name: Initialize CodeQL
+      uses: github/codeql-action/init@v3
+      with:
+        languages: ${{ matrix.language }}
+
+    - name: Autobuild
+      uses: github/codeql-action/autobuild@v3
+
+    - name: Perform CodeQL Analysis
+      uses: github/codeql-action/analyze@v3

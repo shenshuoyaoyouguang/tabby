@@ -429,7 +429,7 @@ export class BaseTerminalTabComponent<P extends BaseTerminalProfile> extends Bas
         }, () => this.destroy())
     }
 
-    async restoreSessionHandoff (state: string, resume?: () => { state: string, output: Buffer[] }): Promise<void> {
+    async restoreSessionHandoff (state: string, resume?: () => { state: string, output: Buffer[], input?: Buffer[] }): Promise<void> {
         if (!this.session?.open || this.frontend) {
             throw new Error('Session cannot be restored to this window')
         }
@@ -441,6 +441,7 @@ export class BaseTerminalTabComponent<P extends BaseTerminalProfile> extends Bas
         this.frontend = frontend
         await frontend.attach(this.content.nativeElement, this.profile)
         frontend.configure(this.profile)
+        frontend.setZoom(this.zoom)
         const returned = resume?.()
         frontend.restoreState(returned?.state ?? state)
         for (const data of returned?.output ?? []) {
@@ -449,6 +450,9 @@ export class BaseTerminalTabComponent<P extends BaseTerminalProfile> extends Bas
         this.frontendIsReady = true
         this.attachSessionHandlers()
         this.attachTermContainerHandlers()
+        for (const data of returned?.input ?? []) {
+            this.session.feedFromTerminal(data)
+        }
         frontend.alternateScreenActive$.subscribe(value => {
             this.alternateScreenActive = value
         })
@@ -514,39 +518,37 @@ export class BaseTerminalTabComponent<P extends BaseTerminalProfile> extends Bas
         return this.session instanceof DetachedTerminalSession && this.session.prepareReturn(this.snapshotForReturn())
     }
 
-    cancelSessionReturn (): void {
+    async cancelSessionReturn (): Promise<void> {
         if (this.session instanceof DetachedTerminalSession) {
-            this.session.cancelReturn()
+            await this.session.cancelReturn()
         }
     }
 
-    async returnSessionToOwner (prepared = false): Promise<void> {
+    async returnSessionToOwner (prepared = false, snapshot?: () => Promise<string>): Promise<void> {
         if (this.session instanceof DetachedTerminalSession) {
             if (prepared) {
                 // A returned proxy closes locally. Skip normal shell-exit actions during a move.
                 this.detachSessionHandlers()
                 await this.session.commitReturn()
             }
-            const returned = prepared || await this.session.returnToOwner(this.snapshotForReturn())
-            if (returned && this.sessionHandoffId && this.sessionHandoffSessionId) {
+            await this.session.returnToOwner(snapshot ?? this.snapshotForReturn())
+            // A negative return result means the owner acknowledged cancellation
+            // and restored its live view. Notify the host for either completed
+            // outcome so it can release the handoff and restore the source tab.
+            if (this.sessionHandoffId && this.sessionHandoffSessionId) {
                 this.hostApp.returnDetachedSession(this.sessionHandoffId, this.sessionHandoffSessionId)
             }
         }
     }
 
     private async attachHandoffSession (port: MessagePort): Promise<void> {
-        try {
-            const session = new DetachedTerminalSession(this.logger, port)
-            this.savedState = await session.waitForState()
-            this.savedStateIsLive = true
-            this.restoreFrontend()
-            this.setSession(session)
-            session.resize(this.size.columns, this.size.rows)
-            session.acknowledgeAttached()
-        } catch (error) {
-            port.close()
-            throw error
-        }
+        const session = new DetachedTerminalSession(this.logger, port)
+        this.savedState = await session.waitForState()
+        this.savedStateIsLive = true
+        this.restoreFrontend()
+        this.setSession(session)
+        session.resize(this.size.columns, this.size.rows)
+        session.acknowledgeAttached()
     }
 
     protected onFrontendReady (): void {
@@ -718,6 +720,18 @@ export class BaseTerminalTabComponent<P extends BaseTerminalProfile> extends Bas
     }
 
     async destroy (): Promise<void> {
+        const returningDetachedSession = this.session instanceof DetachedTerminalSession && this.app.isClosingWindow &&
+            this.config.store.appearance.returnDetachedTabsOnClose !== false
+        let returnSnapshot: (() => Promise<string>)|undefined = undefined
+        if (returningDetachedSession) {
+            const snapshot = this.snapshotForReturn()
+            if (snapshot) {
+                // Capture while xterm still owns its buffers. The callback passed to
+                // the session can run after frontend teardown has completed.
+                const state = await snapshot()
+                returnSnapshot = async () => state
+            }
+        }
         this.frontend?.detach(this.content.nativeElement)
         this.frontend?.destroy()
         this.frontend = undefined
@@ -730,9 +744,8 @@ export class BaseTerminalTabComponent<P extends BaseTerminalProfile> extends Bas
 
         super.destroy()
         if (this.session?.open) {
-            if (this.session instanceof DetachedTerminalSession && this.app.isClosingWindow &&
-                this.config.store.appearance.returnDetachedTabsOnClose !== false) {
-                await this.session.returnToOwner()
+            if (returningDetachedSession && this.session instanceof DetachedTerminalSession) {
+                await this.returnSessionToOwner(false, returnSnapshot)
             } else {
                 await this.session.destroy()
             }

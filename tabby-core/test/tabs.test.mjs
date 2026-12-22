@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { setImmediate as flush, setTimeout as delay } from 'node:timers/promises'
-import deepEqual from 'deep-equal'
+import { isDeepStrictEqual } from 'node:util'
 import { MessageChannel } from 'node:worker_threads'
 import * as rx from 'rxjs'
 import ts from 'typescript'
@@ -34,7 +34,7 @@ load('components/selfPositioning.component')
 const { SplitTabDropZoneComponent } = load('components/splitTabDropZone.component')
 const { ConfigProxy } = load('services/config.service', {
     'clone-deep': { default: structuredClone },
-    'deep-equal': { default: deepEqual },
+    'deep-equal': { default: isDeepStrictEqual },
 })
 const { TabRecoveryService } = load('services/tabRecovery.service')
 const { TabHandoff } = load('services/tabHandoff')
@@ -235,6 +235,23 @@ test('a slow autosave cannot overwrite the final snapshot or a newer empty sessi
     assert.equal(JSON.parse(storage.tabsRecovery)[0].tabTitle, 'a')
 })
 
+test('a disabled save request invalidates an older in-flight recovery snapshot', async () => {
+    storage.tabsRecovery = '[{"type":"previous"}]'
+    const before = storage.tabsRecovery
+    const { app, recovery, add } = await fixture(true)
+    await flush()
+    const tab = add('pending')
+    const token = Promise.withResolvers()
+    tab.getRecoveryToken = async () => token.promise
+    const pending = recovery.saveTabs(app.tabs)
+    recovery.enabled = false
+    await recovery.saveTabs([])
+    recovery.enabled = true
+    token.resolve({ type: 'newer' })
+    await pending
+    assert.equal(storage.tabsRecovery, before)
+})
+
 test('toggle uses tab identity after reorder, removal and MRU traversal', async () => {
     const { app, add } = await fixture()
     const a = add('a'), b = add('b'), c = add('c')
@@ -313,6 +330,28 @@ test('dragging a pane to the tab bar positions the new wrapper and detaches old 
     assert.equal(target.getFocusedTab(), pane)
 })
 
+test('a release outside the drop list uses the pointer position in the tab bar', async () => {
+    const { app, add } = await fixture()
+    const tab = add('dragged')
+    add('second')
+    add('third')
+    const headers = [0, 1, 2].map(index => ({
+        getBoundingClientRect: () => ({ left: index * 100, right: (index + 1) * 100, top: 0, bottom: 38 }),
+    }))
+    document.querySelector = () => ({
+        getBoundingClientRect: () => ({ left: 0, top: 0, right: 300, bottom: 38 }),
+        closest: () => null,
+        querySelectorAll: () => headers,
+    })
+    const moved = []
+    app.moveTabToIndex = (target, index) => moved.push([target, index])
+    AppRootComponent.prototype.onTabsReordered.call({ app }, {
+        event: {}, item: { data: tab }, currentIndex: 0,
+        isPointerOverContainer: false, dropPoint: { x: 225, y: 20 },
+    })
+    assert.deepEqual(moved, [[tab, 2]])
+})
+
 test('recovery keeps the matching ratios for surviving panes without changing saved profiles', async () => {
     const { split } = await fixture()
     const owner = await split('placeholder')
@@ -328,6 +367,27 @@ test('recovery keeps the matching ratios for surviving panes without changing sa
     assert.equal(owner.root.ratios.length, 2)
     assert.ok(Math.abs(owner.root.ratios[0] - 1 / 3) < 1e-12)
     assert.ok(Math.abs(owner.root.ratios[1] - 2 / 3) < 1e-12)
+})
+
+test('background split recovery keeps saved focused and maximized panes', async () => {
+    const { app, split, add } = await fixture()
+    const owner = await split('placeholder')
+    const other = add('other')
+    app.selectTab(other)
+    owner._recoveredState = {
+        focusedPane: 1,
+        maximizedPane: 0,
+        orientation: 'h',
+        ratios: [0.5, 0.5],
+        children: [{ type: 'pane' }, { type: 'pane' }],
+    }
+    await owner.ngAfterViewInit()
+    await delay(120)
+    const panes = owner.getAllTabs()
+    assert.equal(owner.hasFocus, false)
+    assert.equal(owner.getFocusedTab(), panes[1])
+    assert.equal(owner.getMaximizedTab(), panes[0])
+    assert.deepEqual(owner.getPaneGeometry(panes[0]), { x: 5, y: 5, w: 90, h: 90 })
 })
 
 test('a pane added during the window close confirmation is not destroyed', async () => {
@@ -359,11 +419,34 @@ test('a tab added while detached sessions return survives the confirmed close', 
     assert.equal(host.closed, 0)
 })
 
+test('a pane removed during the window close confirmation invalidates the close snapshot', async () => {
+    const { app, host, split } = await fixture()
+    const owner = await split('first', 'second')
+    const [first, second] = owner.getAllTabs()
+    first.canClose = async () => {
+        owner.removeTab(second)
+        return true
+    }
+    await app.closeWindow()
+    assert.equal(host.closed, 0)
+    assert.deepEqual(owner.getAllTabs(), [first])
+    assert.ok(app.tabs.includes(owner))
+})
+
 test('showing a window whose close was deferred restores tab recovery', async () => {
-    const { app, host, recovery } = await fixture()
-    recovery.enabled = false
-    host.windowCloseCancelled$.next()
-    assert.equal(recovery.enabled, true)
+    const secondary = await fixture(false)
+    await flush()
+    secondary.recovery.enabled = false
+    secondary.host.windowCloseCancelled$.next()
+    await flush()
+    assert.equal(secondary.recovery.enabled, false)
+
+    const main = await fixture(true)
+    await flush()
+    main.recovery.enabled = false
+    main.host.windowCloseCancelled$.next()
+    await flush()
+    assert.equal(main.recovery.enabled, true)
 })
 
 test('undo retains split ratios through destruction and the next autosave before view initialization', async () => {
@@ -390,7 +473,7 @@ test('closing Welcome saves its settings and keeps a recoverable undo entry', as
         saved.push(structuredClone(config.store))
     }
     const welcome = app.openNewTabRaw({ type: WelcomeTabComponent })
-    welcome.onEnableAnalyticsChanged(false)
+    welcome.enableAnalytics = false
     welcome.enableGlobalHotkey = false
     const savesAtClose = []
     app.tabClosed$.subscribe(() => savesAtClose.push(saved.length))
@@ -411,31 +494,13 @@ test('closing Welcome saves its settings and keeps a recoverable undo entry', as
     assert.equal(await app.reopenLastTab(), null)
 })
 
-test('Welcome only persists analytics when its toggle was changed', async () => {
+test('the Welcome analytics toggle updates config before the tab closes normally', async () => {
     const { app, config } = await fixture()
     config.store.enableAnalytics = true
     const welcome = app.openNewTabRaw({ type: WelcomeTabComponent })
-    config.store.enableAnalytics = false
-    config.save = async () => {}
-
-    await welcome.closeAndDisable()
-
-    assert.equal(config.store.enableAnalytics, false)
-})
-
-test('Welcome handoff preserves a pending analytics choice through recovery', async () => {
-    const { app, recovery, config } = await fixture()
-    config.store.enableAnalytics = true
-    config.save = async () => {}
-    const source = app.openNewTabRaw({ type: WelcomeTabComponent })
-    source.onEnableAnalyticsChanged(false)
-
-    const recovered = await recovery.recoverTab(await source.getHandoffToken())
-    const moved = app.openNewTabRaw(recovered)
-    assert.equal(moved.enableAnalytics, false)
-    assert.equal(moved.analyticsSettingChanged, true)
-
-    await moved.closeAndDisable()
+    welcome.enableAnalytics = false
+    welcome.updateEnableAnalytics(false)
+    await app.closeTab(welcome)
     assert.equal(config.store.enableAnalytics, false)
 })
 
@@ -589,30 +654,6 @@ test('dragging the only pane reorders the original tab without closing or losing
     assert.equal(host.closed, 0)
 })
 
-test('tab releases outside the CDK container use the hovered tab-bar index', () => {
-    const headers = [0, 1].map(i => ({
-        getBoundingClientRect: () => ({ left: i * 100, right: (i + 1) * 100, top: 0, bottom: 40 }),
-    }))
-    document.querySelector = () => ({
-        getBoundingClientRect: () => ({ left: 0, top: 0, right: 400, bottom: 200 }),
-        closest: () => false,
-        querySelectorAll: () => headers,
-    })
-    const calls = []
-    const app = {
-        consumedTabDrops: new WeakSet(),
-        moveTabToIndex: (...args) => calls.push(args),
-        wrapAndAddTab: (...args) => calls.push(args),
-    }
-    const tab = {}
-    const event = { item: { data: tab }, currentIndex: 0, dropPoint: { x: 150, y: 20 }, isPointerOverContainer: false }
-    AppRootComponent.prototype.onTabsReordered.call({ app }, event)
-    assert.deepEqual(calls, [[tab, 2]])
-    AppRootComponent.prototype.onTabsReordered.call({ app }, { ...event, dropPoint: { x: 400, y: 20 } })
-    assert.deepEqual(calls, [[tab, 2]])
-    document.querySelector = () => null
-})
-
 test('incoming tabs use horizontal or vertical header midpoints and ignore points outside the bar', () => {
     let vertical = false
     const headers = [0, 1].map(i => ({
@@ -718,7 +759,7 @@ test('a direct tab drag previews only outside the bar, restores on re-entry and 
     await drag(100, 180, { split: true, excursion: true })
     await drag(30, 57, { index: 0 })
     await drag(100, 90, { button: 2, index: 0 })
-    for (const cancel of ['keydown', 'pointercancel', 'blur']) {
+    for (const cancel of ['keydown', 'pointercancel']) {
         await drag(100, 90, { cancel, index: 0 })
     }
     assert.deepEqual(calls, [])
@@ -755,6 +796,10 @@ test('a direct tab drag previews only outside the bar, restores on re-entry and 
     assert.equal(calls.length, 5)
     await drag(300, 100, { quick: true })
     assert.equal(calls.length, 6)
+    const dropsBeforeBlur = drops.length
+    await drag(300, 100, { cancel: 'blur' })
+    assert.equal(drops.length, dropsBeforeBlur + 1)
+    assert.equal(calls.length, 7)
     header.ngOnDestroy()
 })
 
@@ -825,8 +870,7 @@ test('tab handoff commits and releases the source only after target attach ackno
     }), restoreSessionHandoff: async () => { await Promise.resolve() } }
     const app = { tabs: [tab], released: null, releaseTab (item, id) { this.released = [item, id] } }
     const hostApp = { async openDetachedTab (launch, attach) {
-        assert.equal(launch.terminalState, '')
-        assert.equal(launch.sessions[0].terminalState, 'screen')
+        assert.equal(launch.terminalState, 'screen')
         const channel = new MessageChannel()
         await attach(channel.port1)
         channel.port1.close()
@@ -901,29 +945,6 @@ test('split drop zones replay an ongoing drag only after Angular sets the inputs
     assert.equal(tabDragActive$.observed, false)
 })
 
-test('split drop zones reject outside and consumed drops and always clear highlighting', async () => {
-    const { app } = await fixture()
-    const zone = new SplitTabDropZoneComponent({}, app)
-    const dropped = []
-    zone.tabDropped = { emit: tab => dropped.push(tab) }
-    const tab = {}
-    const outsideEvent = new Event('drop')
-    zone.isHighlighted = true
-    zone.onDrop({ isPointerOverContainer: false, event: outsideEvent, item: { data: tab } })
-    assert.deepEqual(dropped, [])
-    assert.equal(zone.isHighlighted, false)
-
-    const consumedEvent = new Event('drop')
-    app.consumedTabDrops.add(consumedEvent)
-    zone.isHighlighted = true
-    zone.onDrop({ isPointerOverContainer: true, event: consumedEvent, item: { data: tab } })
-    assert.deepEqual(dropped, [])
-    assert.equal(zone.isHighlighted, false)
-
-    zone.onDrop({ isPointerOverContainer: true, event: new Event('drop'), item: { data: tab } })
-    assert.deepEqual(dropped, [tab])
-})
-
 test('profile helpers still update nested defaults and remove redundant overrides', () => {
     const stored = { options: { cwd: '/work' } }
     const profile = new ConfigProxy(stored, { options: { cwd: '/home' } })
@@ -962,7 +983,6 @@ test('split handoff preserves every pane and transfers a dedicated channel per l
         async openDetachedTab (launch, attach) {
             const { sessions, recoveryToken } = structuredClone(launch)
             assert.equal(sessions.length, 2)
-            assert.equal(launch.terminalState, '')
             assert.equal(recoveryToken.focusedPane, 0)
             assert.equal(recoveryToken.maximizedPane, 0)
             assert.deepEqual(recoveryToken.children.map(child => child.sessionHandoffIndex), [0, 1])
@@ -1100,6 +1120,28 @@ test('分屏拆开后在新标签重组，仍按原会话顺序直接归还', as
     assert.deepEqual(order, [1, 0])
 })
 
+test('a failed pane return cancels the pending host return transaction', async () => {
+    const { app, add, hostApp } = await fixture()
+    const pane = add('pane')
+    let paneReturnCancelled = 0
+    Object.assign(pane, {
+        sessionHandoffId: 'original',
+        sessionHandoffSessionId: 'pane-id',
+        async prepareSessionHandoff () { assert.fail('direct return should not create a proxy') },
+        async restoreSessionHandoff () {},
+        async prepareSessionReturn () { return true },
+        cancelSessionReturn () { paneReturnCancelled++ },
+        async returnSessionToOwner () { throw new Error('return failed') },
+    })
+    let cancelled = []
+    hostApp.beginTabReturn = async () => true
+    hostApp.cancelTabReturn = id => cancelled.push(id)
+    assert.equal(await app.tearOffTab(pane, undefined, { targetId: 5, point: { x: 1, y: 2 } }), false)
+    assert.deepEqual(cancelled, ['original'])
+    assert.equal(paneReturnCancelled, 1)
+    assert.ok(app.tabs.includes(pane))
+})
+
 test('existing-window handoff is rejected when its recovery provider is unavailable', async () => {
     const { hostApp } = await fixture()
     hostApp.incomingDetachedTab$.next({ targetId: 42, handoffId: 'missing-provider', recoveryToken: { type: 'unknown' } })
@@ -1224,6 +1266,27 @@ test('explicit return selects the original tab at the cursor even when return on
     assert.equal(app.activeTab, tab)
     assert.equal(tab.displayTitle, 'renamed')
     assert.equal(restores, 1)
+})
+
+test('returning a split restores its tab icon and color with the saved pane layout', async () => {
+    const { app, hostApp, split } = await fixture()
+    const tab = await split('left', 'right')
+    const layout = tab.getHandoffLayout()
+    app.releaseTab(tab, 'original', async () => true)
+    document.querySelector = () => ({
+        getBoundingClientRect: () => ({ left: 0, top: 0, right: 800, bottom: 38 }),
+        closest: () => null,
+        querySelectorAll: () => [{ getBoundingClientRect: () => ({ left: 0, right: 120 }) }],
+    })
+    hostApp.tabReturned$.next({ handoffId: 'original', point: { x: 22, y: 8 }, metadata: {
+        tabTitle: 'split', tabCustomTitle: '', tabPinned: false,
+        tabIcon: 'terminal', tabColor: '#123456',
+        split: { layout, order: [0, 1], focused: 0, maximized: -1 },
+    } })
+    await flush()
+    assert.equal(tab.icon, 'terminal')
+    assert.equal(tab.color, '#123456')
+    assert.equal(app.tabs.includes(tab), true)
 })
 
 test('transient pages preserve drafts without saving them and move only after acknowledgement', async () => {

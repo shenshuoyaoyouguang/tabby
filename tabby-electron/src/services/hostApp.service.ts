@@ -158,7 +158,7 @@ export class ElectronHostAppService extends HostAppService {
     ): Promise<MessagePort|null> {
         let rejectHandoff: (error: Error) => void = () => undefined
         const failed = new Promise<never>((_, reject) => { rejectHandoff = reject })
-        const pending: { port?: MessagePort, cancelled: boolean } = { cancelled: false }
+        const pending: { port?: MessagePort, cancelled: boolean, attachment?: Promise<void> } = { cancelled: false }
         const cancel = (error: Error) => {
             pending.cancelled = true
             rejectHandoff(error)
@@ -173,7 +173,11 @@ export class ElectronHostAppService extends HostAppService {
                         return
                     }
                     pending.port = port
-                    await onPort?.(port)
+                    const attaching = onPort?.(port)
+                    if (attaching) {
+                        pending.attachment = Promise.resolve(attaching)
+                        await pending.attachment
+                    }
                     resolve(port)
                 },
             })
@@ -188,7 +192,12 @@ export class ElectronHostAppService extends HostAppService {
             clearTimeout(timeout)
             this.pendingHandoffs.delete(handoffId)
             if (!delivered) {
-                pending.port?.close()
+                if (pending.port && pending.attachment) {
+                    const port = pending.port
+                    void pending.attachment.then(() => port.close(), () => port.close())
+                } else {
+                    pending.port?.close()
+                }
             }
         }
     }

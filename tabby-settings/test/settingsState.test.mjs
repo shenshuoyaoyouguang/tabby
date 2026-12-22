@@ -72,14 +72,15 @@ function settingsFixture () {
     }
 }
 
-test('保存期间保留 YAML 草稿，重载后编辑器和跨窗口草稿以迁移后的配置为准', async () => {
+test('跨窗口交接等待配置写入完成后再获取已保存的基准', async () => {
     const { tab, saved, reloaded } = settingsFixture()
     const saving = tab.saveConfigFile()
-    assert.equal((await tab.getHandoffToken()).configFile, draft)
+    const moving = tab.getHandoffToken()
     saved()
     reloaded()
     await saving
     assert.equal(tab.configFile, 'name: new\nversion: 8\n')
+    assert.equal((await moving).configFile, undefined)
     assert.equal((await tab.getHandoffToken()).configFile, undefined)
 })
 
@@ -90,11 +91,12 @@ for (const stage of ['写入', '重载']) {
         if (stage === '重载') {
             saved()
         }
-        assert.equal((await tab.getHandoffToken()).configFile, draft)
+        const moving = tab.getHandoffToken()
         const error = new Error(`${stage}失败`)
         fail(error)
         await assert.rejects(saving, error)
         assert.equal(tab.configFile, draft)
+        assert.equal((await moving).configFile, draft)
         assert.equal((await tab.getHandoffToken()).configFile, draft)
     })
 }
@@ -104,9 +106,11 @@ test('保存过程中继续编辑，即使新输入恰好与中间序列化结�
     const saving = tab.saveConfigFile()
     saved()
     tab.configFile = 'name: new\nversion: 7\n'
+    const moving = tab.getHandoffToken()
     reloaded()
     await saving
     assert.equal(tab.configFile, 'name: new\nversion: 7\n')
+    assert.equal((await moving).configFile, tab.configFile)
     assert.equal((await tab.getHandoffToken()).configFile, tab.configFile)
 })
 
@@ -115,11 +119,46 @@ test('保存未结束时改回旧值，跨窗口仍传递当前编辑内容', as
     const saving = tab.saveConfigFile()
     saved()
     tab.configFile = 'name: old\nversion: 8\n'
-    const moving = await tab.getHandoffToken()
+    const moving = tab.getHandoffToken()
     reloaded()
     await saving
-    assert.equal(moving.configFile, 'name: old\nversion: 8\n')
-    assert.equal((await tab.getHandoffToken()).configFile, moving.configFile)
+    assert.equal((await moving).configFile, 'name: old\nversion: 8\n')
+    assert.equal((await tab.getHandoffToken()).configFile, (await moving).configFile)
+})
+
+test('跨窗口交接等待多次串行写入并保留后续编辑', async () => {
+    const { tab } = settingsFixture()
+    let raw = tab.config.readRaw()
+    const writes = []
+    tab.config.readRaw = () => raw
+    tab.config.writeRaw = text => {
+        const deferred = Promise.withResolvers()
+        writes.push({
+            text,
+            resolve () {
+                raw = yaml.dump(yaml.load(text))
+                deferred.resolve()
+            },
+        })
+        return deferred.promise
+    }
+
+    const firstDraft = 'name: first\nversion: 8\n'
+    const secondDraft = 'name: second\nversion: 8\n'
+    const laterEdit = 'name: later edit\nversion: 8\n'
+    tab.configFile = firstDraft
+    const first = tab.saveConfigFile()
+    tab.configFile = secondDraft
+    const second = tab.saveConfigFile()
+    const moving = tab.getHandoffToken()
+    assert.deepEqual(writes.map(write => write.text), [firstDraft])
+    writes[0].resolve()
+    await new Promise(resolve => setImmediate(resolve))
+    assert.deepEqual(writes.map(write => write.text), [firstDraft, secondDraft])
+    tab.configFile = laterEdit
+    writes[1].resolve()
+    await Promise.all([first, second])
+    assert.equal((await moving).configFile, laterEdit)
 })
 
 function releaseNotesFixture (fetch) {

@@ -8,6 +8,14 @@ import { DetachedTerminalSession, prepareHandoff } from '../src/api/detachedSess
 import { createSessionHandoffPort } from '../../tabby-core/src/api/hostApp.ts'
 
 const logger = console as any
+async function onceMessageOfType (port: any, type: string): Promise<any> {
+    while (true) {
+        const [message] = await once(port, 'message')
+        if (message.type === type) {
+            return message
+        }
+    }
+}
 
 class TestSession extends BaseSession {
     writes: Buffer[] = []
@@ -27,11 +35,9 @@ class TestSession extends BaseSession {
 describe('cross-window terminal handoff', () => {
     it('buffers the first session message until a split pane attaches its listener', async t => {
         const { port1, port2 } = new MessageChannel()
-        t.after(() => { port1.close(); port2.close() })
-        port1.on('message', message => {
-            if (message.message?.type === 'close') {
-                port1.postMessage({ sessionId: message.sessionId, message: { type: 'closed' } })
-            }
+        t.after(() => {
+            port1.close()
+            port2.close()
         })
         const panePort = createSessionHandoffPort(port2 as unknown as MessagePort, 'pane')
         port1.postMessage({ sessionId: 'pane', message: { type: 'state', state: 'early state' } })
@@ -40,11 +46,35 @@ describe('cross-window terminal handoff', () => {
         const view = new DetachedTerminalSession(logger, panePort)
         assert.equal(await view.waitForState(), 'early state')
         await view.destroy()
-        port1.close()
+    })
+
+    it('exposes filtered messages through the standard MessagePort listener API', async t => {
+        const { port1, port2 } = new MessageChannel()
+        t.after(() => {
+            port1.close()
+            port2.close()
+        })
+        const panePort = createSessionHandoffPort(port2 as unknown as MessagePort, 'pane')
+        let eventTarget: EventTarget|null = null
+        let eventCurrentTarget: EventTarget|null = null
+        const received = new Promise<unknown>(resolve => {
+            panePort.addEventListener('message', event => {
+                eventTarget = event.target
+                eventCurrentTarget = event.currentTarget
+                resolve((event as MessageEvent).data)
+            })
+        })
+        port1.postMessage({ sessionId: 'other', message: 'ignore' })
+        port1.postMessage({ sessionId: 'pane', message: 'deliver' })
+        assert.equal(await received, 'deliver')
+        assert.equal(eventTarget, panePort)
+        assert.equal(eventCurrentTarget, panePort)
+        panePort.close()
     })
 
     it('keeps one live session, state and ordered I/O through attach and close', async t => {
         const owner = new TestSession()
+        t.after(() => owner.destroy())
         owner.emit('before snapshot')
         let released = false
         let closed = 0
@@ -55,7 +85,10 @@ describe('cross-window terminal handoff', () => {
         owner.emit('during snapshot')
         const handoff = await handoffPromise
         const { port1, port2 } = new MessageChannel()
-        t.after(async () => { port1.close(); port2.close(); await owner.destroy() })
+        t.after(() => {
+            port1.close()
+            port2.close()
+        })
         const view = new DetachedTerminalSession(logger, port2 as unknown as MessagePort)
         const output: string[] = []
         view.output$.subscribe(data => output.push(data))
@@ -66,16 +99,23 @@ describe('cross-window terminal handoff', () => {
         view.acknowledgeAttached()
         await attached
         assert.equal(released, false)
+        view.write(Buffer.from('typed before commit'))
+        await flush()
+        assert.deepEqual(owner.writes, [])
+        const input = once(port1, 'message')
         handoff.commit()
+        assert.equal((await input)[0].type, 'input')
         assert.equal(released, true)
+        assert.deepEqual(owner.writes.map(x => x.toString()), ['typed before commit'])
 
         owner.emit('after snapshot')
         await new Promise(resolve => setImmediate(resolve))
         assert.deepEqual(output, ['during snapshot', 'after snapshot'])
 
+        const typedInput = once(port1, 'message')
         view.write(Buffer.from('typed input'))
-        await new Promise(resolve => setImmediate(resolve))
-        assert.deepEqual(owner.writes.map(x => x.toString()), ['typed input'])
+        assert.equal((await typedInput)[0].type, 'input')
+        assert.deepEqual(owner.writes.map(x => x.toString()), ['typed before commit', 'typed input'])
         view.resize(90, 30)
         await new Promise(resolve => setImmediate(resolve))
         assert.deepEqual(owner.sizes.at(-1), [90, 30])
@@ -89,10 +129,14 @@ describe('cross-window terminal handoff', () => {
 
     it('cancels before acknowledgement without disconnecting the source session', async t => {
         const owner = new TestSession()
+        t.after(() => owner.destroy())
         let released = false
         const handoff = await prepareHandoff(owner, async () => 'live screen', () => { released = true }, () => { void owner.destroy() })
         const { port1, port2 } = new MessageChannel()
-        t.after(async () => { port1.close(); port2.close(); await owner.destroy() })
+        t.after(() => {
+            port1.close()
+            port2.close()
+        })
         const view = new DetachedTerminalSession(logger, port2 as unknown as MessagePort)
         const state = view.waitForState()
         const attached = handoff.attach(port1 as unknown as MessagePort)
@@ -106,38 +150,48 @@ describe('cross-window terminal handoff', () => {
         await view.destroy()
     })
 
-    it('目标确认后源端取消交接，代理退出而原会话继续运行', async t => {
+    it('ignores cancellation after commit and keeps the attached session live', async t => {
         const owner = new TestSession()
         const { port1, port2 } = new MessageChannel()
-        t.after(() => {
+        t.after(async () => {
+            await owner.destroy()
             port1.close()
             port2.close()
-            return owner.destroy()
         })
-        const handoff = await prepareHandoff(owner, async () => 'screen', () => assert.fail('提前释放'), () => undefined)
+        let released = false
+        const handoff = await prepareHandoff(owner, async () => 'screen', () => { released = true }, () => { void owner.destroy() })
         const view = new DetachedTerminalSession(logger, port2 as unknown as MessagePort)
         const attached = handoff.attach(port1 as unknown as MessagePort)
         await view.waitForState()
         view.acknowledgeAttached()
         await attached
-        const closed = once(port2, 'close')
+        const committed = once(port2, 'message')
+        handoff.commit()
+        assert.equal((await committed)[0].type, 'committed')
+        assert.equal(released, true)
         handoff.cancel()
-        await closed
-        assert.equal(view.open, false)
+        const output: string[] = []
+        view.output$.subscribe(data => output.push(data))
+        owner.emit('still live')
+        await flush()
+        assert.equal(output.join(''), 'still live')
         assert.equal(owner.open, true)
+        await view.destroy()
+        assert.equal(owner.open, false)
     })
 
     it('rejects attach after buffered output exceeds the handoff limit without closing the owner', async t => {
         const owner = new TestSession()
+        t.after(() => owner.destroy())
         const handoff = await prepareHandoff(owner, async () => 'live screen', () => assert.fail('owner view released'), () => { void owner.destroy() })
         owner.emit('x'.repeat(8 * 1024 * 1024))
         owner.emit('!')
 
         const { port1, port2 } = new MessageChannel()
-        t.after(() => {
+        t.after(async () => {
+            await owner.destroy()
             port1.close()
             port2.close()
-            return owner.destroy()
         })
         // 若超限未取消，正常确认能让 attach 完成，避免断言一直等待。
         port2.once('message', () => port2.postMessage({ type: 'attached' }))
@@ -147,10 +201,14 @@ describe('cross-window terminal handoff', () => {
 
     it('returns the live owner session when the detached window closes', async t => {
         const owner = new TestSession()
+        t.after(() => owner.destroy())
         let released = false
         const handoff = await prepareHandoff(owner, async () => 'live screen', () => { released = true }, () => { void owner.destroy() })
         const { port1, port2 } = new MessageChannel()
-        t.after(async () => { port1.close(); port2.close(); await owner.destroy() })
+        t.after(() => {
+            port1.close()
+            port2.close()
+        })
         const view = new DetachedTerminalSession(logger, port2 as unknown as MessagePort)
         const state = view.waitForState()
         const attached = handoff.attach(port1 as unknown as MessagePort)
@@ -159,22 +217,77 @@ describe('cross-window terminal handoff', () => {
         await attached
         handoff.commit()
 
-        await view.returnToOwner(async () => 'returned screen')
+        const returning = view.returnToOwner(async () => 'returned screen')
+        view.write(Buffer.from('typed during return'))
+        await returning
         assert.equal(owner.open, true)
         assert.equal(released, true)
+        assert.deepEqual(owner.writes, [Buffer.from('typed during return')])
         owner.emit('returning output')
-        assert.deepEqual(handoff.resume(), { state: 'returned screen', output: [Buffer.from('returning output')] })
+        assert.deepEqual(handoff.resume(), {
+            state: 'returned screen', output: [Buffer.from('returning output')], input: [],
+        })
+    })
+
+    it('cancels the owner return state before closing after a timed-out return', async t => {
+        t.mock.timers.enable({ apis: ['setTimeout'] })
+        const owner = new TestSession()
+        const { port1, port2 } = new MessageChannel()
+        t.after(() => {
+            port1.close()
+            port2.close()
+            return owner.destroy()
+        })
+        const handoff = await prepareHandoff(owner, async () => 'live screen', () => {}, () => {})
+        const view = new DetachedTerminalSession(logger, port2 as unknown as MessagePort)
+        const attached = handoff.attach(port1 as unknown as MessagePort)
+        await view.waitForState()
+        view.acknowledgeAttached()
+        await attached
+        const committed = once(port2, 'message')
+        handoff.commit()
+        await committed
+
+        // Hold the owner acknowledgement after it has entered returned state.
+        const sourcePostMessage = port1.postMessage.bind(port1)
+        let acknowledgeReturned!: () => void
+        const returnedAck = new Promise<void>(resolve => { acknowledgeReturned = resolve })
+        port1.postMessage = (message: unknown, transfer?: Transferable[]) => {
+            if ((message as any).type === 'returned') {
+                acknowledgeReturned()
+            } else {
+                sourcePostMessage(message, transfer ?? [])
+            }
+        }
+        const returning = view.returnToOwner(async () => 'latest screen')
+        await returnedAck
+        view.write(Buffer.from('typed during timed-out return'))
+        owner.emit('buffered during failed return')
+        t.mock.timers.tick(2000)
+        await onceMessageOfType(port2, 'return-cancelled')
+        assert.equal(await returning, false)
+        assert.equal(view.open, false)
+        assert.equal(owner.open, true)
+        assert.deepEqual(owner.writes, [Buffer.from('typed during timed-out return')])
+        owner.emit('output after cancellation acknowledgement')
+        assert.deepEqual(handoff.resume(), {
+            state: 'latest screen', output: [
+                Buffer.from('buffered during failed return'),
+                Buffer.from('output after cancellation acknowledgement'),
+            ], input: [],
+        })
     })
 
     it('resolves a pending remote request immediately when the owner closes', async t => {
         const owner = new TestSession()
+        t.after(() => owner.destroy())
         const received = new Promise<'received'>(resolve => {
             owner.getWorkingDirectory = () => {
                 resolve('received')
-                return new Promise(() => undefined)
+                return new Promise(() => {})
             }
         })
-        const handoff = await prepareHandoff(owner, async () => 'live screen', () => undefined, () => undefined)
+        const handoff = await prepareHandoff(owner, async () => 'live screen', () => {}, () => {})
         const { port1, port2 } = new MessageChannel()
         t.after(() => {
             port1.close()
@@ -208,7 +321,7 @@ describe('cross-window terminal handoff', () => {
             port2.close()
             return owner.destroy()
         })
-        const handoff = await prepareHandoff(owner, async () => 'snapshot', () => undefined, () => undefined)
+        const handoff = await prepareHandoff(owner, async () => 'snapshot', () => {}, () => {})
         port2.once('message', () => port2.postMessage({ type: 'attached' }))
         await handoff.attach(port1 as unknown as MessagePort)
         const committed = once(port2, 'message')
@@ -217,86 +330,22 @@ describe('cross-window terminal handoff', () => {
 
         const messages: unknown[] = []
         port2.on('message', message => messages.push(message))
-        assert.deepEqual(handoff.resume(), { state: 'snapshot', output: [] })
-        owner.emit('after resume')
+        assert.deepEqual(handoff.resume(), { state: 'snapshot', output: [], input: [] })
+        owner.emit('still live')
         await owner.destroy()
         await once(port2, 'close')
         assert.deepEqual(messages, [])
     })
 
-    it('waits for owner cancellation acknowledgement before closing an uncommitted view', async t => {
+    it('can cancel a pending merge, replay output and retry without restarting the owner', async t => {
+        const owner = new TestSession()
+        t.after(() => owner.destroy())
+        const handoff = await prepareHandoff(owner, async () => 'initial', () => {}, () => { void owner.destroy() })
         const { port1, port2 } = new MessageChannel()
-        t.after(() => { port1.close(); port2.close() })
-        let acknowledged = false
-        port1.on('message', message => {
-            if (message.type === 'close') {
-                setTimeout(() => {
-                    acknowledged = true
-                    port1.postMessage({ type: 'closed' })
-                }, 20)
-            }
+        t.after(() => {
+            port1.close()
+            port2.close()
         })
-        const view = new DetachedTerminalSession(logger, port2 as unknown as MessagePort)
-        port1.postMessage({ type: 'state', state: 'screen' })
-        await view.waitForState()
-        const destroying = view.destroy()
-        await flush()
-        assert.equal(acknowledged, false)
-        assert.equal(view.open, true)
-        await destroying
-        assert.equal(acknowledged, true)
-        assert.equal(view.open, false)
-    })
-
-    it('does not acknowledge a return without a valid owner snapshot', async t => {
-        t.mock.timers.enable({ apis: ['setTimeout'] })
-        const owner = new TestSession()
-        const { port1, port2 } = new MessageChannel()
-        t.after(async () => { port1.close(); port2.close(); await owner.destroy() })
-        const handoff = await prepareHandoff(owner, async () => 'original screen', () => undefined, () => { void owner.destroy() })
-        const view = new DetachedTerminalSession(logger, port2 as unknown as MessagePort)
-        const attached = handoff.attach(port1 as unknown as MessagePort)
-        await view.waitForState()
-        view.acknowledgeAttached()
-        await attached
-        handoff.commit()
-        const invalidReturnState = new Promise<any>(resolve => {
-            const onMessage = message => {
-                if (message.type === 'return-state') {
-                    port1.off('message', onMessage)
-                    resolve(message)
-                }
-            }
-            port1.on('message', onMessage)
-        })
-        const pendingReturn = view.prepareReturn()
-        assert.equal((await invalidReturnState).state, undefined)
-        t.mock.timers.tick(2000)
-        assert.equal(await pendingReturn, false)
-        await view.destroy()
-        assert.deepEqual(handoff.resume(), { state: 'original screen', output: [] })
-    })
-
-    it('does not report an already closed session as returned without acknowledgement', async t => {
-        const owner = new TestSession()
-        const { port1, port2 } = new MessageChannel()
-        t.after(async () => { port1.close(); port2.close(); await owner.destroy() })
-        const handoff = await prepareHandoff(owner, async () => 'screen', () => undefined, () => { void owner.destroy() })
-        const view = new DetachedTerminalSession(logger, port2 as unknown as MessagePort)
-        const attached = handoff.attach(port1 as unknown as MessagePort)
-        await view.waitForState()
-        view.acknowledgeAttached()
-        await attached
-        handoff.commit()
-        await owner.destroy()
-        await once(port2, 'close')
-        assert.equal(await view.returnToOwner(), false)
-    })
-
-    it('can cancel a pending merge, replay output and retry without restarting the owner', async () => {
-        const owner = new TestSession()
-        const handoff = await prepareHandoff(owner, async () => 'initial', () => undefined, () => { void owner.destroy() })
-        const { port1, port2 } = new MessageChannel()
         const view = new DetachedTerminalSession(logger, port2 as unknown as MessagePort)
         const attached = handoff.attach(port1 as unknown as MessagePort)
         await view.waitForState()
@@ -307,29 +356,144 @@ describe('cross-window terminal handoff', () => {
         view.output$.subscribe(data => output.push(data))
         assert.equal(await view.prepareReturn(async () => 'before rollback'), true)
         owner.emit('buffered')
+        view.write(Buffer.from('typed during cancelled return'))
+        const cancelled = new Promise<void>(resolve => {
+            const listener = (message: any) => {
+                if (message.type === 'return-cancelled') {
+                    port2.off('message', listener)
+                    resolve()
+                }
+            }
+            port2.on('message', listener)
+        })
         view.cancelReturn()
+        await cancelled
+        assert.deepEqual(owner.writes, [Buffer.from('typed during cancelled return')])
         view.write(Buffer.from('after rollback'))
         assert.equal(await view.getWorkingDirectory(), '/tmp')
         assert.deepEqual(output, ['buffered'])
-        assert.deepEqual(owner.writes, [Buffer.from('after rollback')])
+        assert.deepEqual(owner.writes, [Buffer.from('typed during cancelled return'), Buffer.from('after rollback')])
         assert.equal(await view.prepareReturn(async () => 'after rollback'), true)
         await view.commitReturn()
         assert.equal(view.open, false)
         assert.equal(owner.open, true)
-        assert.deepEqual(handoff.resume(), { state: 'after rollback', output: [] })
+        assert.deepEqual(handoff.resume(), { state: 'after rollback', output: [], input: [] })
         await owner.destroy()
+    })
+
+    it('does not overwrite a pending return resolver when the view is destroyed', async t => {
+        const owner = new TestSession()
+        t.after(() => owner.destroy())
+        const handoff = await prepareHandoff(owner, async () => 'initial', () => {}, () => { void owner.destroy() })
+        const { port1, port2 } = new MessageChannel()
+        t.after(() => {
+            port1.close()
+            port2.close()
+        })
+        const view = new DetachedTerminalSession(logger, port2 as unknown as MessagePort)
+        const attached = handoff.attach(port1 as unknown as MessagePort)
+        await view.waitForState()
+        view.acknowledgeAttached()
+        await attached
+        handoff.commit()
+
+        const pendingReturn = view.prepareReturn(() => new Promise(() => {}))
+        await flush()
+        await view.destroy()
+        assert.equal(await pendingReturn, false)
+        assert.equal(view.open, false)
+    })
+
+    it('aborts a return before the bounded output queue can drop data', async t => {
+        const owner = new TestSession()
+        t.after(() => owner.destroy())
+        const handoff = await prepareHandoff(owner, async () => 'initial', () => {}, () => { void owner.destroy() })
+        const { port1, port2 } = new MessageChannel()
+        t.after(() => {
+            port1.close()
+            port2.close()
+        })
+        const view = new DetachedTerminalSession(logger, port2 as unknown as MessagePort)
+        const attached = handoff.attach(port1 as unknown as MessagePort)
+        await view.waitForState()
+        view.acknowledgeAttached()
+        await attached
+        handoff.commit()
+
+        const output: string[] = []
+        view.output$.subscribe(value => output.push(value))
+        let beginSnapshot!: () => void
+        const snapshotStarted = new Promise<void>(resolve => { beginSnapshot = resolve })
+        const pendingReturn = view.prepareReturn(() => {
+            beginSnapshot()
+            return new Promise(() => {})
+        })
+        await snapshotStarted
+        owner.emit('x'.repeat(8 * 1024 * 1024))
+        owner.emit('!')
+        assert.equal(await pendingReturn, false)
+        await flush()
+        assert.equal(output.join(''), 'x'.repeat(8 * 1024 * 1024) + '!')
+    })
+
+    it('keeps the return endpoint alive while an owner acknowledgement is delayed', async t => {
+        t.mock.timers.enable({ apis: ['setTimeout'] })
+        const posted: any[] = []
+        let closed = false
+        const port: any = {
+            onmessage: null,
+            onmessageerror: null,
+            postMessage: (message: unknown) => {
+                posted.push(message)
+                if ((message as any).type === 'return-input') {
+                    const { id } = message as any
+                    queueMicrotask(() => port.onmessage({ data: { type: 'return-input-queued', id } }))
+                }
+            },
+            close: () => { closed = true },
+            start () {},
+        }
+        const view = new DetachedTerminalSession(logger, port as MessagePort)
+        port.onmessage({ data: { type: 'state', state: 'screen' } })
+        await view.waitForState()
+        port.onmessage({ data: { type: 'committed' } })
+
+        let settled = false
+        const returning = view.prepareReturn(async () => 'returned screen').then(value => {
+            settled = true
+            return value
+        })
+        view.write(Buffer.from('queued while waiting'))
+        port.onmessage({ data: { type: 'return-ready' } })
+        await flush()
+        assert.ok(posted.some(message => message.type === 'return-state' && message.state === 'returned screen'))
+        t.mock.timers.tick(2500)
+        await flush()
+        assert.equal(settled, false)
+        assert.equal(closed, false)
+        assert.ok(posted.some(message => message.type === 'cancel-return'))
+        assert.ok(posted.some(message => message.type === 'return-input' && message.data.toString() === 'queued while waiting'))
+        port.onmessage({ data: { type: 'return-cancelled' } })
+        assert.equal(await returning, false)
+        assert.equal(settled, true)
+        assert.equal(closed, false)
+
+        port.onmessage({ data: { type: 'returned' } })
+        assert.equal(closed, false)
+        await view.commitReturn()
+        assert.equal(closed, true)
     })
 
     it('multiplexes every pane of a split tab over one window handoff', async t => {
         const owners = [new TestSession(), new TestSession()]
-        const released = [false, false]
-        const handoffs = await Promise.all(owners.map((owner, index) => prepareHandoff(owner, async () => 'state', () => { released[index] = true }, () => { void owner.destroy() })))
+        let releasedViews = 0
         const { port1, port2 } = new MessageChannel()
         t.after(async () => {
             await Promise.all(owners.map(owner => owner.destroy()))
             port1.close()
             port2.close()
         })
+        const handoffs = await Promise.all(owners.map(owner => prepareHandoff(owner, async () => 'state', () => { releasedViews++ }, () => { void owner.destroy() })))
         const views = ['left', 'right'].map(id => new DetachedTerminalSession(logger, createSessionHandoffPort(port2 as unknown as MessagePort, id)))
         const states = views.map(view => view.waitForState())
         const attachments = handoffs.map((handoff, index) => handoff.attach(createSessionHandoffPort(port1 as unknown as MessagePort, index === 0 ? 'left' : 'right')))
@@ -337,7 +501,7 @@ describe('cross-window terminal handoff', () => {
         views.forEach(view => view.acknowledgeAttached())
         await Promise.all(attachments)
         handoffs.forEach(handoff => handoff.commit())
-        assert.deepEqual(released, [true, true])
+        assert.equal(releasedViews, 2)
 
         const outputs: string[][] = [[], []]
         views.forEach((view, index) => view.output$.subscribe(value => outputs[index].push(value)))

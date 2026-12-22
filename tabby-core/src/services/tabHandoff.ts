@@ -8,7 +8,7 @@ interface HandoffTab extends BaseTabComponent {
     sessionHandoffSessionId?: string
     sessionHandoffIndex?: number
     prepareSessionReturn?: () => Promise<boolean>
-    cancelSessionReturn?: () => void
+    cancelSessionReturn?: () => Promise<void>|void
     returnSessionToOwner?: (merging: boolean) => Promise<void>
     prepareSessionHandoff?: () => Promise<SessionHandoff>
     restoreSessionHandoff: (state: string, resume?: SessionHandoff['resume']) => Promise<void>
@@ -44,10 +44,9 @@ export class TabHandoff {
         if (!recoveryToken || !this.app.tabs.includes(tab)) {
             return false
         }
-        const launch = {
-            handoffId, recoveryToken, viewOnly: true, terminalState: '', position,
-        }
-        const opened = await this.hostApp.openDetachedTab(target ? { ...launch, ...target } : launch, port => new Promise<void>((resolve, reject) => {
+        const opened = await this.hostApp.openDetachedTab({
+            handoffId, recoveryToken, viewOnly: true, terminalState: '', position, ...target,
+        }, port => new Promise<void>((resolve, reject) => {
             port.onmessage = event => {
                 port.close()
                 if (event.data === 'attached') {
@@ -103,11 +102,17 @@ export class TabHandoff {
                 if (returning) {
                     const ready = await Promise.all(sessionTabs.map(pane => pane.prepareSessionReturn!().catch(() => false)))
                     if (!ownerStillPresent() || !ready.every(Boolean)) {
-                        sessionTabs.forEach(pane => pane.cancelSessionReturn!())
+                        await Promise.all(sessionTabs.map(pane => pane.cancelSessionReturn!()))
                         this.hostApp.cancelTabReturn(previous)
                         return false
                     }
-                    await Promise.all(sessionTabs.map(pane => pane.returnSessionToOwner!(true)))
+                    try {
+                        await Promise.all(sessionTabs.map(pane => pane.returnSessionToOwner!(true)))
+                    } catch (error) {
+                        await Promise.all(sessionTabs.map(pane => pane.cancelSessionReturn!()))
+                        this.hostApp.cancelTabReturn(previous)
+                        throw error
+                    }
                     if (ownerStillPresent()) {
                         tab.destroy()
                     }
@@ -130,14 +135,15 @@ export class TabHandoff {
                 recoveryToken.maximizedPane = maximizedPane
             }
             const sessions = handoffs.map((handoff, index) => ({ id: `${id}-${index}`, terminalState: handoff.terminalState }))
-            const launch = {
+            opened = await this.hostApp.openDetachedTab({
                 handoffId: id,
                 recoveryToken,
-                terminalState: '',
+                terminalState: handoffs[0].terminalState,
                 sessions,
                 position,
-            }
-            opened = await this.hostApp.openDetachedTab(target ? { ...launch, ...target } : launch, port => Promise.all(
+                targetId: target?.targetId,
+                point: target?.point,
+            }, port => Promise.all(
                 handoffs.map((handoff, index) => handoff.attach(createSessionHandoffPort(port, sessions[index].id))),
             ).then(() => undefined))
             // 等待其他窗格确认时，已确认的窗格仍可能因输出超限而取消。

@@ -14,17 +14,16 @@ export interface TabDragPoint {
     y: number
 }
 
-export type DetachedTabLaunch = {
+export interface DetachedTabLaunch {
     handoffId: string
     recoveryToken: RecoveryToken
     terminalState: string
     viewOnly?: boolean
     position?: TabDragPoint
+    targetId?: number
+    point?: TabDragPoint
     sessions?: { id: string, terminalState: string }[]
-} & (
-    | { targetId: number, point: TabDragPoint }
-    | { targetId?: undefined, point?: undefined }
-)
+}
 
 export interface PluginInfo {
     name: string

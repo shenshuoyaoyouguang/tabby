@@ -16,7 +16,7 @@ import { LocaleService } from '../services/locale.service'
 export class WelcomeTabComponent extends BaseTabComponent {
     enableGlobalHotkey = true
     enableAnalytics: boolean = this.config.store.enableAnalytics
-    analyticsSettingChanged = false
+    private readonly initialEnableAnalytics = this.config.store.enableAnalytics
     allLanguages = LocaleService.allLanguages
     private closingAndDisabling = false
 
@@ -35,21 +35,19 @@ export class WelcomeTabComponent extends BaseTabComponent {
             type: 'welcome-handoff',
             enableGlobalHotkey: this.enableGlobalHotkey,
             enableAnalytics: this.enableAnalytics,
-            analyticsSettingChanged: this.analyticsSettingChanged,
         }
+    }
+
+    updateEnableAnalytics (enabled: boolean): void {
+        this.config.store.enableAnalytics = enabled
     }
 
     async getRecoveryToken (options?: GetRecoveryTokenOptions & { forUndo?: boolean }): Promise<WelcomeHandoffToken|null> {
         return this.closingAndDisabling && options?.forUndo ? this.getHandoffToken() : null
     }
 
-    onEnableAnalyticsChanged (enabled: boolean): void {
-        this.enableAnalytics = enabled
-        this.analyticsSettingChanged = true
-    }
-
     async closeAndDisable () {
-        if (this.analyticsSettingChanged) {
+        if (this.enableAnalytics !== this.initialEnableAnalytics) {
             this.config.store.enableAnalytics = this.enableAnalytics
         }
         this.config.store.enableWelcomeTab = false
@@ -71,7 +69,6 @@ interface WelcomeHandoffToken extends RecoveryToken {
     type: 'welcome-handoff'
     enableGlobalHotkey: boolean
     enableAnalytics: boolean
-    analyticsSettingChanged?: boolean
 }
 
 @Injectable()
@@ -80,7 +77,7 @@ export class WelcomeTabRecoveryProvider extends TabRecoveryProvider<WelcomeTabCo
         return token.type === 'welcome-handoff'
     }
 
-    async recover ({ enableGlobalHotkey, enableAnalytics, analyticsSettingChanged }: WelcomeHandoffToken) {
-        return { type: WelcomeTabComponent, inputs: { enableGlobalHotkey, enableAnalytics, analyticsSettingChanged } }
+    async recover ({ enableGlobalHotkey, enableAnalytics }: WelcomeHandoffToken) {
+        return { type: WelcomeTabComponent, inputs: { enableGlobalHotkey, enableAnalytics } }
     }
 }
