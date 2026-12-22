@@ -89,10 +89,12 @@ await runInterruptible(async signal => {
             await profileRow.dblclick()
             const sshTab = window.locator('ssh-tab')
             const sshTabHeader = window.locator('tab-header').filter({ hasText: profileName })
-            await sshTabHeader.waitFor({ state: 'visible', timeout: 30_000 })
-            await sshTabHeader.click()
             const sftpButton = window.getByRole('button', { name: 'SFTP', exact: true })
             try {
+                // Wait for the SSH session to finish connecting before selecting
+                // its tab, since inactive tabs keep their toolbar hidden.
+                await sftpButton.waitFor({ state: 'attached', timeout: 30_000 })
+                await sshTabHeader.click()
                 await sftpButton.waitFor({ state: 'visible', timeout: 30_000 })
             } catch (error) {
                 console.error('SFTP button did not become available. Visible app text:',
