@@ -53,10 +53,10 @@ export default options => {
         optimization:{
             minimize: false,
         },
-        cache: !isDev ? false : {
+        cache: isDev || process.env.CI === 'true' ? {
             type: 'filesystem',
             cacheDirectory: path.resolve(options.dirname, 'node_modules', '.webpack-cache'),
-        },
+        } : false,
         resolve: {
             alias: options.alias ?? {},
             modules: ['.', 'src', 'node_modules', '../app/node_modules', '../node_modules'].map(x => path.join(options.dirname, x)),

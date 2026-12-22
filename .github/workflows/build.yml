@@ -40,10 +40,17 @@ jobs:
     - name: Lint
       run: yarn run lint
 
+    - uses: actions/upload-artifact@v4
+      name: Upload typings
+      with:
+        name: built-typings
+        path: tabby-*/typings
+        if-no-files-found: error
+
   Linux-Build:
     needs: [Lint, ReleaseTagGate]
     runs-on: ${{matrix.os}}
-    if: ${{ github.event_name != 'schedule' && needs.ReleaseTagGate.outputs.stable == 'true' }}
+    if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && needs.ReleaseTagGate.outputs.stable == 'true' }}
     strategy:
       matrix:
         include:
@@ -134,8 +141,24 @@ jobs:
         npm i -g yarn node-gyp
         yarn --network-timeout 1000000 --arch=${{matrix.build-arch}} --target-arch=${{matrix.build-arch}}
 
+    - uses: actions/download-artifact@v4
+      name: Download typings
+      with:
+        name: built-typings
+
+    - uses: actions/cache@v4
+      name: Restore Webpack cache
+      with:
+        path: |
+          app/node_modules/.webpack-cache
+          app/node_modules/.webpack-cache-main
+          tabby-*/node_modules/.webpack-cache
+        key: webpack-v1-${{ runner.os }}-${{ matrix.build-arch }}-${{ hashFiles('yarn.lock', 'app/yarn.lock', 'web/yarn.lock', 'tabby-*/yarn.lock') }}-${{ github.sha }}
+        restore-keys: |
+          webpack-v1-${{ runner.os }}-${{ matrix.build-arch }}-${{ hashFiles('yarn.lock', 'app/yarn.lock', 'web/yarn.lock', 'tabby-*/yarn.lock') }}-
+
     - name: Webpack (${{matrix.arch}})
-      run: yarn run build --arch=${{matrix.build-arch}} --target_arch=${{matrix.build-arch}}
+      run: node scripts/build-modules.mjs
 
     - name: Prepackage plugins (${{matrix.arch}})
       run: scripts/prepackage-plugins.mjs
@@ -349,9 +372,25 @@ jobs:
       env:
         ARCH: ${{matrix.arch}}
 
+    - uses: actions/download-artifact@v4
+      name: Download typings
+      with:
+        name: built-typings
+
+    - uses: actions/cache@v4
+      name: Restore Webpack cache
+      with:
+        path: |
+          app/node_modules/.webpack-cache
+          app/node_modules/.webpack-cache-main
+          tabby-*/node_modules/.webpack-cache
+        key: webpack-v1-${{ runner.os }}-${{ matrix.arch }}-${{ hashFiles('yarn.lock', 'app/yarn.lock', 'web/yarn.lock', 'tabby-*/yarn.lock') }}-${{ github.sha }}
+        restore-keys: |
+          webpack-v1-${{ runner.os }}-${{ matrix.arch }}-${{ hashFiles('yarn.lock', 'app/yarn.lock', 'web/yarn.lock', 'tabby-*/yarn.lock') }}-
+
     - name: Build
       shell: bash
-      run: yarn run build
+      run: node scripts/build-modules.mjs
       env:
         ARCH: ${{matrix.arch}}
 

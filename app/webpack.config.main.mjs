@@ -11,6 +11,10 @@ const config = {
         main: path.resolve(__dirname, 'lib/index.ts'),
     },
     mode: process.env.TABBY_DEV ? 'development' : 'production',
+    cache: process.env.CI === 'true' ? {
+        type: 'filesystem',
+        cacheDirectory: path.join(__dirname, 'node_modules', '.webpack-cache-main'),
+    } : undefined,
     context: __dirname,
     devtool: 'source-map',
     output: {
