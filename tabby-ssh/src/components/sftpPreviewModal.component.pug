@@ -1,0 +1,32 @@
+.modal-header.align-items-start
+    .preview-heading
+        .preview-label.text-info(translate) Read-only preview
+        h4.modal-title#sftp-preview-title {{name}}
+        .preview-path.text-muted {{remotePath}}
+    button.btn-close(type='button', [attr.aria-label]='"Close"|translate', (click)='modal.dismiss()')
+
+ng-container(*ngIf='preview as model')
+    .preview-status(aria-live='polite')
+        span.text-info(*ngIf='model.updating && !model.content', translate) Loading preview…
+        span.text-info(*ngIf='model.updating && model.content', translate) Updating preview…
+        span.text-warning(*ngIf='model.problem && model.content', translate) Preview is stale. Showing last successful content.
+        ng-container([ngSwitch]='model.problem')
+            span(*ngSwitchCase='"unsupported"', translate) This file cannot be previewed safely. Download it instead.
+            span(*ngSwitchCase='"too-large"', translate) Preview limit exceeded. Download the file to view it.
+            span(*ngSwitchCase='"changed"', translate) The file changed while it was being read.
+            span(*ngSwitchCase='"timeout"', translate) The preview timed out.
+            span(*ngSwitchCase='"failed"', translate) The file could not be read.
+            span(*ngSwitchCase='"disconnected"', translate) The SFTP connection is closed.
+        ng-container(*ngIf='model.content as content')
+            span.preview-dimensions.ms-auto(*ngIf='content.kind === "image"') {{content.width}} × {{content.height}} px
+
+    .modal-body.preview-body(*ngIf='model.content as content')
+        pre.preview-text(*ngIf='content.kind === "text"', tabindex='0', [textContent]='content.text')
+        img.preview-image(*ngIf='content.kind === "image"', [src]='content.url', [alt]='name')
+
+    .modal-footer
+        label.form-check.form-switch.me-auto(*ngIf='followAllowed && model.content && model.problem !== "disconnected"')
+            input.form-check-input(type='checkbox', [checked]='model.following', (change)='model.setFollow($any($event.target).checked)')
+            span.form-check-label(translate) Follow updates
+        button.btn.btn-secondary(type='button', *ngIf='model.problem !== "disconnected" && model.problem !== "unsupported" && model.problem !== "too-large"', (click)='model.refresh()', [disabled]='model.updating', translate) Refresh
+        button.btn.btn-primary(type='button', *ngIf='model.problem !== "disconnected"', (click)='modal.close(true)', translate) Download

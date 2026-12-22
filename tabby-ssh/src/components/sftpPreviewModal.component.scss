@@ -1,0 +1,58 @@
+:host {
+    --sftp-preview-mono: 'Cascadia Code', 'SFMono-Regular', Consolas, monospace;
+    display: block;
+}
+
+.preview-heading {
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.preview-label {
+    font-size: .75rem;
+    font-weight: 600;
+    letter-spacing: .07em;
+    text-transform: uppercase;
+}
+
+.preview-path, .preview-dimensions, .preview-text {
+    font-family: var(--sftp-preview-mono);
+}
+
+.preview-path, .preview-status {
+    font-size: .875rem;
+}
+
+.preview-status {
+    display: flex;
+    flex-wrap: wrap;
+    gap: .5rem;
+    padding: .5rem 1rem;
+    min-height: 2.25rem;
+}
+
+.preview-body {
+    background: rgba(0, 0, 0, .16);
+    max-height: 65vh;
+    overflow: auto;
+}
+
+.preview-text {
+    color: inherit;
+    font-size: .875rem;
+    margin: 0;
+    overflow-wrap: anywhere;
+    white-space: pre-wrap;
+}
+
+.preview-image {
+    display: block;
+    margin: 0 auto;
+    max-height: 60vh;
+    max-width: 100%;
+    object-fit: contain;
+}
+
+.form-check {
+    margin-bottom: 0;
+}

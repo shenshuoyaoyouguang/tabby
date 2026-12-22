@@ -20,6 +20,9 @@ function loadPanel () {
             Component: decorator,
             Input: decorator,
             Output: decorator,
+            HostListener: decorator,
+            Inject: decorator,
+            forwardRef: (factory: () => unknown) => factory(),
             EventEmitter: class { emit () {} },
         },
         'tabby-core': {},
@@ -40,6 +43,10 @@ test('destroying the SFTP panel closes its owned session wrapper', async () => {
     const errors: string[] = []
     const panel = Object.create(SFTPPanelComponent.prototype)
     panel.sftp = { close: async () => { closeCount++ } }
+    panel.sftpReady = true
+    panel.observer = { disconnect: () => undefined }
+    panel.subscriptions = { unsubscribe: () => undefined }
+    panel.updateVisibility = () => undefined
     panel.notifications = { error: (message: string) => errors.push(message) }
 
     panel.ngOnDestroy()

@@ -29,6 +29,15 @@ terminal-toolbar([tab]='this')
         i.far.fa-folder-open
         span SFTP
 
+    button.btn.btn-sm.btn-link.me-2(
+        type='button',
+        *ngIf='session?.open || monitorOpened',
+        [attr.aria-expanded]='monitorVisible',
+        (click)='$event.stopPropagation(); toggleMonitor()'
+    )
+        i.fas.fa-heartbeat(aria-hidden='true')
+        span(translate) Monitor
+
     button.btn.btn-sm.btn-link(
         *ngIf='session && session.open && hostApp.platform !== Platform.Web',
         (click)='showPortForwarding()'
@@ -46,6 +55,16 @@ sftp-panel.bg-dark(
     [session]='sshSession!',
     [cwdDetectionAvailable]='session?.supportsWorkingDirectory() ?? false',
     (closed)='sftpPanelVisible = false'
+)
+
+ssh-monitor-panel.bg-dark(
+    *ngIf='monitorOpened',
+    [hidden]='!monitorVisible',
+    [active]='monitorVisible',
+    [metrics]='monitorMetrics',
+    [source]='profile.options.host',
+    (click)='$event.stopPropagation()',
+    (closed)='monitorVisible = false'
 )
 
 keyboard-interactive-auth-panel.bg-dark(
