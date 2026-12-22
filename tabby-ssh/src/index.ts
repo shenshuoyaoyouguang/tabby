@@ -4,6 +4,7 @@ import { FormsModule } from '@angular/forms'
 import { NgbModule } from '@ng-bootstrap/ng-bootstrap'
 import { ToastrModule } from 'ngx-toastr'
 import { NgxFilesizeModule } from 'ngx-filesize'
+import { TranslateModule } from '@ngx-translate/core'
 import TabbyCoreModule, { ConfigProvider, TabRecoveryProvider, HotkeyProvider, ProfileProvider, CommandProvider } from 'tabby-core'
 import { SettingsTabProvider } from 'tabby-settings'
 import TabbyTerminalModule from 'tabby-terminal'
@@ -38,6 +39,7 @@ import { SSHCommandProvider } from './commands'
         CommonModule,
         FormsModule,
         ToastrModule,
+        TranslateModule,
         TabbyCoreModule,
         TabbyTerminalModule,
     ],

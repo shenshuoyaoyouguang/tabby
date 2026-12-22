@@ -1,7 +1,5 @@
-import { CommonModule } from '@angular/common'
 import { ChangeDetectionStrategy, ChangeDetectorRef, Component, OnDestroy } from '@angular/core'
 import { NgbActiveModal } from '@ng-bootstrap/ng-bootstrap'
-import { TranslateModule } from '@ngx-translate/core'
 import { PreviewContent, PreviewError, PreviewSource, SFTPPreview } from '../session/sftpPreview'
 
 type DisplayPreview = { kind: 'text', text: string } | { kind: 'image', url: string, width: number, height: number }
@@ -40,8 +38,6 @@ function disposePreview (content: DisplayPreview): void {
 }
 
 @Component({
-    standalone: true,
-    imports: [CommonModule, TranslateModule],
     templateUrl: './sftpPreviewModal.component.pug',
     styleUrls: ['./sftpPreviewModal.component.scss'],
     changeDetection: ChangeDetectionStrategy.OnPush,
