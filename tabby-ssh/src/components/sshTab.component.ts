@@ -11,6 +11,7 @@ import { SSHPortForwardingModalComponent } from './sshPortForwardingModal.compon
 import { SSHProfile } from '../api'
 import { SSHShellSession } from '../session/shell'
 import { SSHMultiplexerService } from '../services/sshMultiplexer.service'
+import { SSHMetrics } from '../session/sshMetrics'
 
 /** @hidden */
 @Component({
@@ -28,6 +29,9 @@ export class SSHTabComponent extends ConnectableTerminalTabComponent<SSHProfile>
     session: SSHShellSession|null = null
     sftpPanelVisible = false
     sftpPath = '/'
+    monitorOpened = false
+    monitorVisible = false
+    monitorMetrics: Pick<SSHMetrics, 'sample'|'ping'|'traceroute'>|null = null
     enableToolbar = true
     activeKIPrompt: KeyboardInteractivePrompt|null = null
 
@@ -147,6 +151,7 @@ export class SSHTabComponent extends ConnectableTerminalTabComponent<SSHProfile>
     }
 
     protected onSessionDestroyed (): void {
+        this.monitorMetrics = null
         if (this.frontend) {
             // Session was closed abruptly
             this.write('\r\n' + colors.black.bgWhite(' SSH ') + ` ${this.sshSession?.profile.options.host}: session closed\r\n`)
@@ -156,8 +161,17 @@ export class SSHTabComponent extends ConnectableTerminalTabComponent<SSHProfile>
     }
 
     private async initializeSessionMaybeMultiplex (multiplex = true): Promise<void> {
-        this.sshSession = await this.setupOneSession(this.injector, this.profile, multiplex)
-        const session = new SSHShellSession(this.injector, this.sshSession, this.profile)
+        const sshSession = await this.setupOneSession(this.injector, this.profile, multiplex)
+        this.sshSession = sshSession
+        this.monitorMetrics = new SSHMetrics((command, options) => sshSession.openExecChannel(command, {
+            owner: this,
+            generation: sshSession.sftpCoordinator.generation,
+            signal: options.signal,
+            onChannel: options.onChannel,
+            lane: 'metrics',
+            queue: false,
+        }))
+        const session = new SSHShellSession(this.injector, sshSession, this.profile)
 
         this.setSession(session)
         this.attachSessionHandler(session.serviceMessage$, msg => {
@@ -232,13 +246,21 @@ export class SSHTabComponent extends ConnectableTerminalTabComponent<SSHProfile>
     async openSFTP (): Promise<void> {
         this.sftpPath = await this.session?.getWorkingDirectory() ?? this.sftpPath
         setTimeout(() => {
+            this.monitorVisible = false
             this.sftpPanelVisible = true
         }, 100)
+    }
+
+    toggleMonitor (): void {
+        this.monitorOpened = true
+        this.monitorVisible = !this.monitorVisible
+        this.sftpPanelVisible = false
     }
 
     @HostListener('click')
     onClick (): void {
         this.sftpPanelVisible = false
+        this.monitorVisible = false
     }
 
     protected isSessionExplicitlyTerminated (): boolean {

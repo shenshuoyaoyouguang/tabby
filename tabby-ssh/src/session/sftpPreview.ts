@@ -10,6 +10,7 @@ export interface PreviewFile {
     isDirectory: boolean
     isSymlink: boolean
     isRegularFile: boolean
+    /** Opaque server identity/version that changes when the file content changes. */
     fingerprint?: string
 }
 
@@ -191,10 +192,17 @@ function parseContent (bytes: Uint8Array, type: 'text'|ImageType): PreviewConten
     return { kind: 'image', bytes, type, width, height }
 }
 
-function sameFile (a: PreviewFile, b: PreviewFile): boolean {
+function sameMetadata (a: PreviewFile, b: PreviewFile): boolean {
     return a.size === b.size && a.modified.getTime() === b.modified.getTime() &&
-        a.isDirectory === b.isDirectory && a.isSymlink === b.isSymlink && a.isRegularFile === b.isRegularFile &&
-        a.fingerprint === b.fingerprint
+        a.isDirectory === b.isDirectory && a.isSymlink === b.isSymlink && a.isRegularFile === b.isRegularFile
+}
+
+function sameFile (a: PreviewFile, b: PreviewFile): boolean {
+    return !!a.fingerprint && !!b.fingerprint && sameMetadata(a, b) && a.fingerprint === b.fingerprint
+}
+
+function stableDuringRead (a: PreviewFile, b: PreviewFile): boolean {
+    return !!a.fingerprint && !!b.fingerprint && sameMetadata(a, b) && a.fingerprint === b.fingerprint
 }
 
 export async function readSFTPPreview (
@@ -213,6 +221,8 @@ export async function readSFTPPreview (
     if (file.size > (type === 'text' ? TEXT_PREVIEW_LIMIT : IMAGE_PREVIEW_LIMIT)) {
         throw new PreviewError('too-large')
     }
+    // SFTP's size and mtime attributes often have one-second precision. Only a
+    // provider-issued token can safely skip a follow-mode read.
     if (previous && sameFile(file, previous)) {
         return undefined
     }
@@ -237,7 +247,7 @@ export async function readSFTPPreview (
     options.signal.throwIfAborted()
     const after = await source.stat(options)
     options.signal.throwIfAborted()
-    if (!sameFile(file, after)) {
+    if (!stableDuringRead(file, after)) {
         throw new PreviewError('changed')
     }
     return { file, content: parseContent(bytes, type) }

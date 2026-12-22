@@ -107,7 +107,7 @@
                 .mode {{getModeString(item)}}
                 button.btn.btn-link.btn-sm.file-download(
                     *ngIf='!item.isDirectory', type='button', [disabled]='disconnected',
-                    (click)='downloadItem(item)', [attr.aria-label]='("Download"|translate) + " " + item.name', [title]='"Download"|translate'
+                    (click)='downloadFromButton(item)', [attr.aria-label]='("Download"|translate) + " " + item.name', [title]='"Download"|translate'
                 )
                     i.fas.fa-download(aria-hidden='true')
         .alert.alert-info.text-center.mt-3(*ngIf='fileList !== null && filteredFileList.length === 0 && showFilter && filterText.trim() !== ""')

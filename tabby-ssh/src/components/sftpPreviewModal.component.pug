@@ -17,7 +17,8 @@ ng-container(*ngIf='preview as model')
             span(*ngSwitchCase='"timeout"', translate) The preview timed out.
             span(*ngSwitchCase='"failed"', translate) The file could not be read.
             span(*ngSwitchCase='"disconnected"', translate) The SFTP connection is closed.
-        span.preview-dimensions.ms-auto(*ngIf='model.content?.kind === "image"') {{model.content.width}} × {{model.content.height}} px
+        ng-container(*ngIf='model.content as content')
+            span.preview-dimensions.ms-auto(*ngIf='content.kind === "image"') {{content.width}} × {{content.height}} px
 
     .modal-body.preview-body(*ngIf='model.content as content')
         pre.preview-text(*ngIf='content.kind === "text"', tabindex='0', [textContent]='content.text')

@@ -17,17 +17,29 @@ const baseFile: PreviewFile = {
     isDirectory: false,
     isSymlink: false,
     isRegularFile: true,
+    fingerprint: 'version-1',
 }
 
-function sourceFor (initial: Uint8Array, updates?: () => PreviewFile): PreviewSource & { reads: number[], closed: number } {
+interface TestReadOptions { signal: AbortSignal, deadline: number, queue: boolean }
+interface ObservedRead { kind: 'stat'|'openRead', options: TestReadOptions }
+
+function sourceFor (initial: Uint8Array, updates?: () => PreviewFile): PreviewSource & {
+    reads: number[], closed: number, observed: ObservedRead[]
+} {
     const bytes = initial
     let closed = 0
     const reads: number[] = []
+    const observed: ObservedRead[] = []
     const source = {
         get reads () { return reads },
         get closed () { return closed },
-        stat: async () => ({ ...baseFile, size: bytes.length, ...(updates?.() ?? {}) }),
-        openRead: async () => {
+        get observed () { return observed },
+        stat: async (options: TestReadOptions) => {
+            observed.push({ kind: 'stat', options })
+            return { ...baseFile, size: bytes.length, ...(updates?.() ?? {}) }
+        },
+        openRead: async (options: TestReadOptions) => {
+            observed.push({ kind: 'openRead', options })
             let offset = 0
             return {
                 read: async (maxBytes: number) => {
@@ -69,11 +81,18 @@ function png (width: number, height: number): Uint8Array {
 test('bounded text preview reads only the declared file and closes its handle', async () => {
     const bytes = new TextEncoder().encode('first\nsecond')
     const source = sourceFor(bytes)
-    const preview = await readSFTPPreview(source, 'notes.txt', readOptions())
+    const options = readOptions()
+    const preview = await readSFTPPreview(source, 'notes.txt', options)
     assert.equal(preview?.content.kind, 'text')
     assert.equal(preview?.content.kind === 'text' && preview.content.text, 'first\nsecond')
     assert.equal(source.closed, 1)
     assert.equal(source.reads.reduce((a, b) => a + b, 0), bytes.length)
+    assert.deepEqual(source.observed.map(call => call.kind), ['stat', 'openRead', 'stat'])
+    for (const call of source.observed) {
+        assert.equal(call.options.signal, options.signal)
+        assert.equal(call.options.deadline, options.deadline)
+        assert.equal(call.options.queue, true)
+    }
 })
 
 test('refuses active documents, invalid UTF-8, and unrecognized extensions', async () => {
@@ -85,8 +104,19 @@ test('refuses active documents, invalid UTF-8, and unrecognized extensions', asy
 
     let opens = 0
     const specialFile: PreviewSource = {
-        stat: async () => ({ ...baseFile, isRegularFile: false, size: 1 }),
-        openRead: async () => { opens++; throw new Error('must not open a special file') },
+        stat: async ({ signal, deadline, queue }) => {
+            assert.equal(signal.aborted, false)
+            assert.ok(deadline > Date.now())
+            assert.equal(queue, true)
+            return { ...baseFile, isRegularFile: false, size: 1 }
+        },
+        openRead: async ({ signal, deadline, queue }) => {
+            assert.equal(signal.aborted, false)
+            assert.ok(deadline > Date.now())
+            assert.equal(queue, true)
+            opens++
+            throw new Error('must not open a special file')
+        },
     }
     await assert.rejects(readSFTPPreview(specialFile, 'pipe.txt', readOptions()), error => error instanceof PreviewError && error.problem === 'unsupported')
     assert.equal(opens, 0)
@@ -95,11 +125,27 @@ test('refuses active documents, invalid UTF-8, and unrecognized extensions', asy
 test('enforces text and image byte limits before opening a remote handle', async () => {
     let opens = 0
     const source: PreviewSource = {
-        stat: async () => ({ ...baseFile, size: TEXT_PREVIEW_LIMIT + 1 }),
-        openRead: async () => { opens++; throw new Error('must not open') },
+        stat: async ({ signal, deadline, queue }) => {
+            assert.equal(signal.aborted, false)
+            assert.ok(deadline > Date.now())
+            assert.equal(queue, true)
+            return { ...baseFile, size: TEXT_PREVIEW_LIMIT + 1 }
+        },
+        openRead: async ({ signal, deadline, queue }) => {
+            assert.equal(signal.aborted, false)
+            assert.ok(deadline > Date.now())
+            assert.equal(queue, true)
+            opens++
+            throw new Error('must not open')
+        },
     }
     await assert.rejects(readSFTPPreview(source, 'large.txt', readOptions()), error => error instanceof PreviewError && error.problem === 'too-large')
-    source.stat = async () => ({ ...baseFile, size: IMAGE_PREVIEW_LIMIT + 1 })
+    source.stat = async ({ signal, deadline, queue }) => {
+        assert.equal(signal.aborted, false)
+        assert.ok(deadline > Date.now())
+        assert.equal(queue, true)
+        return { ...baseFile, size: IMAGE_PREVIEW_LIMIT + 1 }
+    }
     await assert.rejects(readSFTPPreview(source, 'large.png', readOptions()), error => error instanceof PreviewError && error.problem === 'too-large')
     assert.equal(opens, 0)
 })
@@ -122,14 +168,55 @@ test('detects file changes during read and cancels reads safely', async () => {
     const controller = new AbortController()
     let abortCloses = 0
     const blocked: PreviewSource = {
-        stat: async () => ({ ...baseFile, size: 1 }),
-        openRead: async () => ({
-            read: async () => { controller.abort(); return new Uint8Array([65]) },
-            close: async () => { abortCloses++ },
-        }),
+        stat: async ({ signal, deadline, queue }) => {
+            assert.equal(signal, controller.signal)
+            assert.ok(deadline > Date.now())
+            assert.equal(queue, true)
+            return { ...baseFile, size: 1 }
+        },
+        openRead: async ({ signal, deadline, queue }) => {
+            assert.equal(signal, controller.signal)
+            assert.ok(deadline > Date.now())
+            assert.equal(queue, true)
+            return {
+                read: async () => { controller.abort(); return new Uint8Array([65]) },
+                close: async () => { abortCloses++ },
+            }
+        },
     }
-    await assert.rejects(readSFTPPreview(blocked, 'notes.txt', readOptions(controller.signal)))
+    await assert.rejects(readSFTPPreview(blocked, 'notes.txt', readOptions(controller.signal)),
+        error => error instanceof Error && error.name === 'AbortError')
     assert.equal(abortCloses, 1)
+})
+
+test('unversioned files fail closed, while changed metadata during a read is rejected', async () => {
+    let opens = 0
+    const unversioned: PreviewSource = {
+        stat: async ({ signal, deadline, queue }) => {
+            assert.equal(signal.aborted, false)
+            assert.ok(deadline > Date.now())
+            assert.equal(queue, true)
+            return { ...baseFile, size: 1, fingerprint: undefined }
+        },
+        openRead: async ({ signal, deadline, queue }) => {
+            assert.equal(signal.aborted, false)
+            assert.ok(deadline > Date.now())
+            assert.equal(queue, true)
+            opens++
+            return { read: async () => new Uint8Array([65]), close: async () => undefined }
+        },
+    }
+    await assert.rejects(readSFTPPreview(unversioned, 'notes.txt', readOptions()),
+        error => error instanceof PreviewError && error.problem === 'changed')
+    assert.equal(opens, 1)
+
+    let stats = 0
+    const rewritten = sourceFor(new TextEncoder().encode('before'), () => ({
+        modified: new Date(1), fingerprint: ++stats > 1 ? 'version-2' : 'version-1',
+    }))
+    await assert.rejects(readSFTPPreview(rewritten, 'notes.txt', readOptions()),
+        error => error instanceof PreviewError && error.problem === 'changed')
+    assert.equal(rewritten.closed, 1)
 })
 
 const drain = () => new Promise<void>(resolve => setImmediate(resolve))
@@ -140,15 +227,20 @@ test('follow stats on schedule, rereads changed content, and retains stale conte
     let content = 'ok'
     let reads = 0
     let fail = false
+    const observed: ObservedRead[] = []
     const source: PreviewSource = {
-        stat: async () => {
+        stat: async options => {
+            observed.push({ kind: 'stat', options })
             if (fail) { throw new Error('offline') }
             return { ...baseFile, size: content.length, modified: new Date(version) }
         },
-        openRead: async () => ({
-            read: async () => { reads++; return new TextEncoder().encode(content) },
-            close: async () => undefined,
-        }),
+        openRead: async options => {
+            observed.push({ kind: 'openRead', options })
+            return {
+                read: async () => { reads++; return new TextEncoder().encode(content) },
+                close: async () => undefined,
+            }
+        },
     }
     const disposed: string[] = []
     const preview = new SFTPPreview({
@@ -178,6 +270,11 @@ test('follow stats on schedule, rereads changed content, and retains stale conte
     await drain()
     assert.equal(preview.content, 'updated')
     assert.equal(reads, 2)
+    const automatic = observed.slice(3)
+    assert.ok(automatic.length >= 3)
+    assert.ok(automatic.every(call => !call.options.queue), 'automatic follow-up stat and reads skip the queue')
+    assert.ok(automatic.every(call => call.options.signal instanceof AbortSignal && !call.options.signal.aborted))
+    assert.ok(automatic.every(call => Number.isFinite(call.options.deadline) && call.options.deadline > Date.now()))
 
     fail = true
     t.mock.timers.tick(5_000)
@@ -196,6 +293,51 @@ test('follow stats on schedule, rereads changed content, and retains stale conte
     assert.equal(preview.content, 'updated')
     preview.close()
     assert.deepEqual(disposed, ['ok', 'updated', 'updated'])
+})
+
+test('unversioned files fail closed during initial and follow reads', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] })
+    let content = 'one', automatic = false, reads = 0
+    const source: PreviewSource = {
+        stat: async ({ signal, deadline, queue }) => {
+            assert.equal(signal.aborted, false)
+            assert.ok(deadline > Date.now())
+            assert.equal(queue, !automatic)
+            return { ...baseFile, size: 3, modified: new Date(1000), fingerprint: undefined }
+        },
+        openRead: async ({ signal, deadline, queue }) => {
+            assert.equal(signal.aborted, false)
+            assert.ok(deadline > Date.now())
+            assert.equal(queue, !automatic)
+            const snapshot = content
+            return {
+                read: async () => { reads++; return new TextEncoder().encode(snapshot) },
+                close: async () => undefined,
+            }
+        },
+    }
+    const preview = new SFTPPreview({
+        source,
+        name: 'notes.txt',
+        seconds: () => 2,
+        prepare: async result => result.kind === 'text' ? result.text : '',
+        dispose: () => undefined,
+        changed: () => undefined,
+    })
+    preview.refresh()
+    await drain()
+    assert.equal(preview.content, undefined)
+    assert.equal(preview.problem, 'changed')
+    assert.equal(reads, 1)
+    content = 'two'
+    automatic = true
+    preview.setFollow(true)
+    t.mock.timers.tick(2_000)
+    await drain()
+    assert.equal(reads, 2)
+    assert.equal(preview.content, undefined)
+    assert.equal(preview.problem, 'changed')
+    preview.close()
 })
 
 test('timeout and disconnect never publish late prepared content or restart queued work', async t => {

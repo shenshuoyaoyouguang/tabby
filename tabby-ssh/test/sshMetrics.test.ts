@@ -250,6 +250,11 @@ test('deadlines cover pending opens and traceroute receives thirty seconds, not 
     }
 })
 
+test('utility lane contention remains a busy result instead of a server command failure', async () => {
+    const metrics = new SSHMetrics(async () => { throw Object.assign(new Error('busy'), { code: 'busy' }) })
+    assert.equal((await metrics.sample()).status, 'busy')
+})
+
 test('unconfirmed release fails closed, and an activation that arrives later still gets a close', async t => {
     t.mock.timers.enable({ apis: ['setTimeout'] })
     const remote = remoteChannel(), abort = new AbortController()

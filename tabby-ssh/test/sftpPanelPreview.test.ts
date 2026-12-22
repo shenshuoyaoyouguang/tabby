@@ -23,7 +23,10 @@ new Function('require', 'module', 'exports', outputText)((name: string) => {
         case '@angular/core': return {
             Component: decorator, Input: decorator, Output: decorator, HostListener: decorator,
             Inject: decorator, forwardRef: (factory: unknown) => factory,
-            EventEmitter: class { emit (): void { } next (): void { } },
+            EventEmitter: class {
+                emit (): void { return undefined }
+                next (): void { return undefined }
+            },
         }
         case 'rxjs': return { Subscription }
         case 'russh': return { OPEN_READ: 1 }
@@ -45,6 +48,7 @@ const item = (name: string, parent = '/') : SFTPFile => ({
 
 function createPanel () {
     const closed$ = new Subject<void>()
+    const errors: string[] = []
     const calls: { path: string, signal: AbortSignal, queue: boolean, resolve: (files: SFTPFile[]) => void, reject: (error: Error) => void }[] = []
     const sftp = {
         coordinator: { generation: 1 }, owner: {}, closed$,
@@ -63,11 +67,12 @@ function createPanel () {
     const document = { hidden: false, defaultView: { requestAnimationFrame: (cb: () => void) => frames.push(cb) } }
     const host = { nativeElement: { ownerDocument: document, querySelector: () => body } }
     const config = { store: { ssh: {} }, changed$: new Subject<void>() }
-    const panel = new componentModule.exports.SFTPPanelComponent!({} as never, {} as never, {} as never, {} as never,
+    const notifications = { error: (message: string) => errors.push(message) }
+    const panel = new componentModule.exports.SFTPPanelComponent!({} as never, notifications as never, {} as never, {} as never,
         config as never, app as never, host as never, {} as never, tab as never)
     panel.session = session as never
     const init = panel.ngOnInit()
-    return { panel, init, calls, app, tab, otherTab, split, frames, body }
+    return { panel, init, calls, errors, app, tab, otherTab, split, frames, body }
 }
 
 test('visible split-pane polling retains filters and scroll, and coalesces manual refreshes', async t => {
@@ -146,4 +151,68 @@ test('switching to another tab sharing the SSH connection aborts work without la
     assert.equal(calls[3].path, '/next')
     calls[3].resolve([item('next.txt', '/next')])
     await navigation
+})
+
+test('uploads completed while hidden dirty the listing for the next visible transition', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] })
+    const { panel, init, calls, app, otherTab, split } = createPanel()
+    t.after(() => panel.ngOnDestroy())
+    await drain()
+    calls[0].resolve([])
+    await init
+    const sftp = panel.sftp as unknown as { upload: (path: string) => Promise<void> }
+    sftp.upload = async () => undefined
+    app.activeTab = otherTab
+    app.activeTabChange$.next()
+    await panel.uploadOne({ getName: () => 'new.txt' } as never)
+    assert.equal(calls.length, 1)
+
+    app.activeTab = split
+    app.activeTabChange$.next()
+    assert.equal(calls.length, 1)
+    t.mock.timers.tick(100)
+    await drain()
+    assert.equal(calls.length, 2)
+    assert.equal(calls[1].path, '/')
+    calls[1].resolve([item('new.txt')])
+    await drain()
+    assert.deepEqual(panel.fileList?.map(file => file.name), ['new.txt'])
+})
+
+test('manual listing failures notify, while automatic polling failures stay quiet', async t => {
+    const { panel, init, calls, errors } = createPanel()
+    t.after(() => panel.ngOnDestroy())
+    await drain()
+    calls[0].reject(new Error('permission denied'))
+    await init
+    assert.deepEqual(errors, ['permission denied'])
+
+    const polling = (panel as unknown as { readDirectory: (automatic: boolean) => Promise<void> }).readDirectory(true)
+    await drain()
+    calls[1].reject(new Error('temporary polling failure'))
+    await polling
+    assert.deepEqual(errors, ['permission denied'])
+})
+
+test('download button failures are reported instead of escaping as rejected promises', async t => {
+    const { panel, init, calls, errors } = createPanel()
+    t.after(() => panel.ngOnDestroy())
+    await drain()
+    calls[0].resolve([])
+    await init
+    panel.downloadItem = async () => { throw new Error('download failed') }
+    await panel.downloadFromButton(item('failed.txt'))
+    assert.deepEqual(errors, ['download failed'])
+})
+
+test('disconnected rows do not build or open a context menu', async t => {
+    const { panel, init, calls } = createPanel()
+    t.after(() => panel.ngOnDestroy())
+    await drain()
+    calls[0].resolve([item('old.txt')])
+    await init
+    panel.disconnected = true
+    let prevented = false
+    await panel.showContextMenu(item('old.txt'), { preventDefault: () => { prevented = true } } as never)
+    assert.equal(prevented, true)
 })
