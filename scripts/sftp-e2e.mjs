@@ -106,6 +106,21 @@ await runInterruptible(async signal => {
                     toolbarCount: await sshTab.locator('terminal-toolbar').count(),
                     buttonLabels: await sshTab.locator('button').allTextContents().catch(() => []),
                 })
+                const sftpButtonElement = sshTab.locator('terminal-toolbar button').filter({ hasText: 'SFTP' })
+                console.error('SFTP button element state:', {
+                    count: await sftpButtonElement.count(),
+                    visible: await sftpButtonElement.first().isVisible().catch(() => false),
+                    ancestors: await sftpButtonElement.first().evaluate(element => {
+                        const result = []
+                        let node = element
+                        while (node && result.length < 6) {
+                            const style = getComputedStyle(node)
+                            result.push({ tag: node.tagName, className: node.className, display: style.display, visibility: style.visibility, opacity: style.opacity })
+                            node = node.parentElement
+                        }
+                        return result
+                    }).catch(() => []),
+                })
                 await window.screenshot({ path: join(directory, 'sftp-e2e-failure.png') }).catch(() => undefined)
                 throw error
             }
