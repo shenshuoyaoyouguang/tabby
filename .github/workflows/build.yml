@@ -50,7 +50,7 @@ jobs:
   Linux-Build:
     needs: [Lint, ReleaseTagGate]
     runs-on: ${{matrix.os}}
-    if: ${{ github.event_name != 'schedule' && needs.ReleaseTagGate.outputs.stable == 'true' }}
+    if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && needs.ReleaseTagGate.outputs.stable == 'true' }}
     strategy:
       matrix:
         include:
