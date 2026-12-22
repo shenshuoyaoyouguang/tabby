@@ -66,7 +66,7 @@ await runInterruptible(async signal => {
         signal.throwIfAborted()
         const desktop = await electron.launch({
             executablePath: require('electron'),
-            args: [appPath, `--user-data-dir=${userData}`, 'profile', profileName],
+            args: [appPath, `--user-data-dir=${userData}`],
             cwd,
             env: { ...process.env, TABBY_DEV: '1', TABBY_CONFIG_DIRECTORY: configDirectory, TABBY_PLUGINS: '', XDG_CONFIG_HOME: configDirectory },
             timeout: 30_000,
@@ -79,6 +79,12 @@ await runInterruptible(async signal => {
             }, downloadPath)
             const window = await desktop.firstWindow({ timeout: 20_000 })
             window.setDefaultTimeout(10_000)
+            // In development Electron includes the app path in process.argv, while
+            // the packaged CLI does not. Deliver the same profile command through
+            // the registered second-instance path so this smoke covers both safely.
+            await desktop.evaluate(({ app }, name) => {
+                app.emit('second-instance', {}, [process.execPath, 'profile', name], process.cwd())
+            }, profileName)
             const sftpButton = window.getByRole('button', { name: 'SFTP', exact: true })
             try {
                 await sftpButton.waitFor({ state: 'visible', timeout: 30_000 })
