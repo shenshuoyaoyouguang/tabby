@@ -376,7 +376,16 @@ export class SSHSession {
     }
 
     async openSFTP (owner: object = {}): Promise<SFTPSession> {
-        await this.sftpCoordinator.whenReady()
+        // An invalidation may start after `whenReady()` has registered its
+        // continuation but before this method resumes. Retry against the new
+        // generation so this opener never races the old generation's cleanup.
+        while (true) {
+            const generation = this.sftpCoordinator.generation
+            await this.sftpCoordinator.whenReady()
+            if (generation === this.sftpCoordinator.generation) {
+                break
+            }
+        }
         if (this.destroyed || !(this.ssh instanceof russh.AuthenticatedSSHClient)) {
             throw new Error('Cannot open SFTP session before auth or after destruction')
         }
