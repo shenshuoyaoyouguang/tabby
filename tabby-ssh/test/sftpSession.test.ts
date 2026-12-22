@@ -80,8 +80,8 @@ test('directory entries map russh v3 type values without a runtime enum export',
         { name: 'file', metadata: { type: 1, size: 3 } },
     ] as any
     const wrapper = await session.openSFTP()
-    assert.deepEqual((await wrapper.readdir('/root')).map(item => [item.name, item.isDirectory, item.isSymlink]), [
-        ['folder', true, false], ['link', false, true], ['file', false, false],
+    assert.deepEqual((await wrapper.readdir('/root')).map(item => [item.name, item.isDirectory, item.isRegularFile, item.isSymlink]), [
+        ['folder', true, false, false], ['link', false, false, true], ['file', false, true, false],
     ])
     await wrapper.close()
     await session.destroy()

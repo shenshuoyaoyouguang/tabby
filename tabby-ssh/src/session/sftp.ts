@@ -14,12 +14,14 @@ const TRANSFER_DEADLINE_MS = 24 * 60 * 60 * 1000
 // russh declares SftpFileType as a const enum, so it is erased from the
 // JavaScript module and cannot be read from the namespace at runtime.
 const SFTP_DIRECTORY_TYPE = 0
+const SFTP_FILE_TYPE = 1
 const SFTP_SYMLINK_TYPE = 2
 
 export interface SFTPFile {
     name: string
     fullPath: string
     isDirectory: boolean
+    isRegularFile: boolean
     isSymlink: boolean
     mode: number
     size: number
@@ -335,6 +337,7 @@ export class SFTPSession {
             fullPath: p,
             name: posixPath.basename(p),
             isDirectory: entry.metadata.type === SFTP_DIRECTORY_TYPE,
+            isRegularFile: entry.metadata.type === SFTP_FILE_TYPE,
             isSymlink: entry.metadata.type === SFTP_SYMLINK_TYPE,
             mode: entry.metadata.permissions ?? 0,
             size: entry.metadata.size,

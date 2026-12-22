@@ -43,7 +43,7 @@ new Function('require', 'module', 'exports', outputText)((name: string) => {
 const drain = () => new Promise<void>(resolve => setImmediate(resolve))
 const item = (name: string, parent = '/') : SFTPFile => ({
     name, fullPath: `${parent.replace(/\/$/, '')}/${name}`, size: 5, mode: 0o100644,
-    modified: new Date(0), isDirectory: false, isSymlink: false, isRegularFile: true,
+    modified: new Date(0), isDirectory: false, isRegularFile: true, isSymlink: false,
 })
 
 function createPanel () {
