@@ -50,7 +50,7 @@ await runInterruptible(async signal => {
         const root = env.TABBY_SFTP_FIXTURE_ROOT
         const keyData = Buffer.from(env.TABBY_SFTP_FIXTURE_HOST_KEY, 'base64')
         await writeFile(join(configDirectory, 'config.yaml'), JSON.stringify({
-            language: 'en-US', enableWelcomeTab: false, showProfileTree: true, enableAnalytics: false,
+            language: 'en-US', enableWelcomeTab: false, enableAnalytics: false,
             enableAutomaticUpdates: false, recoverTabs: false,
             accessibility: { animations: false },
             profiles: [{
@@ -79,11 +79,13 @@ await runInterruptible(async signal => {
             }, downloadPath)
             const window = await desktop.firstWindow({ timeout: 20_000 })
             window.setDefaultTimeout(10_000)
-            // Open the saved test profile through the visible profile tree so the
-            // test does not depend on Electron's dev-versus-packaged CLI argv shape.
-            const profileRow = window.locator('profile-tree .tree-item').filter({ hasText: profileName })
-            await profileRow.hover()
-            await profileRow.locator('.action').click()
+            // Deliver a parsed profile command through the same renderer IPC used
+            // by the normal CLI path, without depending on Electron's argv shape.
+            await desktop.evaluate(({ BrowserWindow }, name) => {
+                const mainWindow = BrowserWindow.getAllWindows()[0]
+                if (!mainWindow) { throw new Error('Tabby window is unavailable') }
+                mainWindow.webContents.send('cli', { _: ['profile'], profileName: name }, process.cwd(), true)
+            }, profileName)
             const sftpButton = window.getByRole('button', { name: 'SFTP', exact: true })
             try {
                 await sftpButton.waitFor({ state: 'visible', timeout: 30_000 })
