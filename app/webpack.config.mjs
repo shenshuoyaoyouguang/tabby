@@ -27,6 +27,10 @@ export default () => ({
         bundle: path.resolve(__dirname, 'src/entry.ts'),
     },
     mode: process.env.TABBY_DEV ? 'development' : 'production',
+    cache: process.env.CI === 'true' ? {
+        type: 'filesystem',
+        cacheDirectory: path.join(__dirname, 'node_modules', '.webpack-cache'),
+    } : undefined,
     optimization:{
         minimize: false,
     },

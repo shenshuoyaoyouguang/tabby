@@ -22,6 +22,8 @@ for (let dir of ['app', 'tabby-core', 'tabby-local', 'tabby-ssh', 'tabby-termina
         electronVersion: vars.electronVersion,
         arch: process.env.ARCH,
         force: true,
+        mode: dir === 'app' ? 'parallel' : undefined,
+        jobs: dir === 'app' ? 1 : undefined,
     })
     build.catch(e => {
         console.error(e)
