@@ -106,7 +106,6 @@ export class TabHeaderComponent extends BaseComponent {
             // CDK 15 listens for mouseup/touchend only. Finish its preview even if focus was lost.
             this.dragRegistry.pointerUp.next(new MouseEvent('mouseup'))
         }
-        window.addEventListener('blur', cancel, options)
         window.addEventListener('pointercancel', cancel, options)
         window.addEventListener('keydown', e => {
             if (e.key === 'Escape') {

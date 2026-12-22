@@ -25,11 +25,14 @@ export class TabRecoveryService {
     }
 
     async saveTabs (tabs: BaseTabComponent[]): Promise<void> {
+        // Every save request supersedes older work, including requests made while
+        // recovery is temporarily disabled. A pending snapshot must never become
+        // current again when recovery is re-enabled.
+        const version = ++this.saveVersion
         if (!this.canSave()) {
             return
         }
         // An earlier, slower snapshot must not overwrite a later save (including window close).
-        const version = ++this.saveVersion
         const tokens = await Promise.all(tabs.map(tab => this.getFullRecoveryToken(tab, { includeState: true })))
         if (version === this.saveVersion && this.canSave()) {
             window.localStorage.tabsRecovery = JSON.stringify(tokens.filter(token => !!token))

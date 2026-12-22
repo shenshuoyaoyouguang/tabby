@@ -148,6 +148,16 @@ export class SFTPPanelComponent implements OnDestroy {
         }
     }
 
+    ngOnDestroy (): void {
+        this.destroyed = true
+        const sftp = this.sftp as SFTPSession|undefined
+        if (sftp) {
+            void sftp.close().catch(error => {
+                this.notifications.error(error instanceof Error ? error.message : String(error))
+            })
+        }
+    }
+
     async navigate (newPath: string, fallbackOnError = true): Promise<void> {
         if (!this.sftpReady || this.disconnected || this.destroyed) {
             return

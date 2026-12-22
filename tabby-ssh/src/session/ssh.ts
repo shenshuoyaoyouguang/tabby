@@ -992,18 +992,33 @@ export class SSHSession {
                 remoteClosed = true
                 finish()
             })
+            // The coordinator owns cleanup after invalidation, while metrics may
+            // also request a close on its abort signal. Share one close promise
+            // so the native channel sees at most one close request.
+            const nativeClose = ch.close.bind(ch)
+            let closePromise: Promise<void>|undefined = undefined
+            const closeChannel = (): Promise<void> => closePromise ??= Promise.resolve().then(async () => {
+                if (!remoteClosed) {
+                    await nativeClose()
+                }
+            })
             operation.track(async () => {
                 try {
-                    if (!remoteClosed) {
-                        await ch.close()
-                    }
+                    await closeChannel()
                 } finally {
                     subscription.unsubscribe()
                     operation.signal.removeEventListener('abort', finish)
                 }
             })
             operation.signal.addEventListener('abort', finish, { once: true })
-            options?.onChannel?.(Object.assign(ch, { closed$ }))
+            const callerChannel = new Proxy(ch, {
+                get (target, property) {
+                    if (property === 'closed$') { return closed$ }
+                    if (property === 'close') { return closeChannel }
+                    return Reflect.get(target, property, target)
+                },
+            })
+            options?.onChannel?.(callerChannel)
             operation.check()
             // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition
             if (remoteClosed) {
@@ -1016,7 +1031,7 @@ export class SSHSession {
             if (remoteClosed) {
                 finish()
             }
-            return Object.assign(ch, { closed$ })
+            return callerChannel
         } catch (error) {
             await operation.release()
             throw error

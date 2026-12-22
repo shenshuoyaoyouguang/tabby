@@ -31,11 +31,18 @@ jobs:
             case "$file" in
               *.deb) test "$(dpkg-deb -f "$file" Version)" = "$version" ;;
               *.zip) unzip -tq "$file" ;;
-              *.tar.gz) gzip -t "$file" ;;
+              *.tar.gz) tar -tzf "$file" >/dev/null ;;
             esac
           done
           sha256sum "${files[@]}" > SHA256SUMS.txt
-          gh release create "$GITHUB_REF_NAME" --verify-tag --target "$GITHUB_SHA" \
-            --title "Tabby $GITHUB_REF_NAME（社区 Fork）" --generate-notes \
-            --notes "Windows 安装包未经开发者证书签名。下载后请使用 SHA256SUMS.txt 校验文件。" \
+          release_args=(--verify-tag --target "$GITHUB_SHA" --draft)
+          if [[ "$GITHUB_REPOSITORY" == "Eugeny/tabby" ]]; then
+            release_args+=(--title "Tabby $GITHUB_REF_NAME" --generate-notes)
+          else
+            release_args+=(
+              --title "Tabby $GITHUB_REF_NAME（社区 Fork）"
+              --notes "Windows 安装包未经开发者证书签名。下载后请使用 SHA256SUMS.txt 校验文件。"
+            )
+          fi
+          gh release create "$GITHUB_REF_NAME" "${release_args[@]}" \
             "${files[@]}" SHA256SUMS.txt

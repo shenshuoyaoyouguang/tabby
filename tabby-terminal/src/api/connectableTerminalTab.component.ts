@@ -49,12 +49,9 @@ export abstract class ConnectableTerminalTabComponent<P extends ConnectableTermi
     * Method called when session is destroyed. Handle the tab behavior on session end for connectable tab
     */
     protected onSessionDestroyed (): void {
-        const returningToOwner = this.session instanceof DetachedTerminalSession && this.session.isReturningToOwner()
+        const intentionalHandoffTeardown = this.session instanceof DetachedTerminalSession && this.session.isHandoffTeardown
         super.onSessionDestroyed()
-        if (returningToOwner) {
-            return
-        }
-        if (this.sessionHandoffPort) {
+        if (intentionalHandoffTeardown) {
             return
         }
 

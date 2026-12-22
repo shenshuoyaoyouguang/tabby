@@ -329,18 +329,16 @@ export class SplitTabComponent extends BaseTabComponent implements AfterViewInit
             this.updateTitle()
             this.layout()
             setTimeout(() => {
-                if (this.hasFocus) {
-                    const panes = this.getAllTabs()
-                    for (const tab of panes) {
-                        this.focus(tab)
-                    }
-                    if (panes[focusedPane]) {
-                        this.focus(panes[focusedPane])
-                    }
-                    if (panes[maximizedPane]) {
-                        this.maximize(panes[maximizedPane])
-                    }
+                const panes = this.getAllTabs()
+                const focused = focusedPane >= 0 && focusedPane < panes.length ? panes[focusedPane] : null
+                const maximized = maximizedPane >= 0 && maximizedPane < panes.length ? panes[maximizedPane] : null
+                this.focusedTab = focused
+                this.maximizedTab = maximized
+                if (this.hasFocus && focused) {
+                    this.focus(focused)
+                    this.maximizedTab = maximized
                 }
+                this.layout()
             }, 100)
 
             // Propagate visibility to new children

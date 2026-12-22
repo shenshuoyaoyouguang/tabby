@@ -53,6 +53,7 @@ export class SFTPCoordinator {
     private queue: Request[] = []
     private active = { transfer: 0, listing: 0, exec: 0 }
     private readonly limits = { transfer: 2, listing: 1, exec: 3 }
+    private readonly maxQueuedRequests = 32
     private invalidating?: Promise<void>
     private cleanupFailed = false
     private cancelledOwners = new WeakSet()
@@ -65,7 +66,7 @@ export class SFTPCoordinator {
             throw new SFTPOperationError('busy')
         }
         const available = this.available(kind, options)
-        if (!available && (options.queue === false || this.queue.length >= 4)) {
+        if (!available && (options.queue === false || this.queue.length >= this.maxQueuedRequests)) {
             throw new SFTPOperationError('busy')
         }
         return new Promise<SFTPOperation>((resolve, reject) => {
@@ -77,11 +78,21 @@ export class SFTPCoordinator {
                 dispose: () => undefined, started: false,
             }
             const abort = () => this.cancel(request, new SFTPOperationError('cancelled'))
-            const timeout = setTimeout(() => this.cancel(request, new SFTPOperationError('deadline')),
-                Math.min(0x7fffffff, deadline - Date.now()))
+            let timeout: ReturnType<typeof setTimeout>|undefined = undefined
+            const scheduleDeadline = () => {
+                const remaining = deadline - Date.now()
+                timeout = setTimeout(() => {
+                    if (deadline - Date.now() <= 0) {
+                        this.cancel(request, new SFTPOperationError('deadline'))
+                    } else {
+                        scheduleDeadline()
+                    }
+                }, Math.min(0x7fffffff, Math.max(0, remaining)))
+            }
+            scheduleDeadline()
             options.signal?.addEventListener('abort', abort, { once: true })
             request.dispose = () => {
-                clearTimeout(timeout)
+                if (timeout) { clearTimeout(timeout) }
                 options.signal?.removeEventListener('abort', abort)
             }
             this.requests.add(request)
@@ -115,7 +126,14 @@ export class SFTPCoordinator {
     }
 
     async whenReady (): Promise<void> {
+        // Await the initially empty barrier too, giving a same-turn invalidation
+        // a chance to publish its cleanup promise before we continue.
         await this.invalidating
+        // Keep observing the barrier if another invalidation starts before this
+        // continuation resumes from the previous one.
+        while (this.invalidating) {
+            await this.invalidating
+        }
         if (this.cleanupFailed) {
             throw new SFTPOperationError('stale', 'SFTP resource cleanup failed; a new SSH connection is required')
         }
@@ -155,9 +173,15 @@ export class SFTPCoordinator {
 
     private available (kind: SFTPOperationKind, options: SFTPOperationOptions): boolean {
         return this.active[kind] < this.limits[kind] && ![...this.requests].some(request =>
-            request.started && ((request.options.paths?.some(path => options.paths?.includes(path)) ?? false) ||
+            request.started && ((request.options.paths?.some(path => options.paths?.some(other => this.pathsConflict(path, other))) ?? false) ||
                 (kind === 'exec' && request.kind === 'exec' && (request.options.lane ?? 'control') === (options.lane ?? 'control'))),
         )
+    }
+
+    private pathsConflict (left: string, right: string): boolean {
+        const normalize = (path: string) => path.length > 1 ? path.replace(/\/+$/, '') : path
+        const a = normalize(left), b = normalize(right)
+        return a === b || a === '/' || b === '/' || a.startsWith(`${b}/`) || b.startsWith(`${a}/`)
     }
 
     private start (request: Request): void {
@@ -178,6 +202,18 @@ export class SFTPCoordinator {
                     return closing
                 }
                 request.resources.add(cleanup)
+                // Native opens can settle after release has started. Close those
+                // handles immediately and let release drain registrations in flight.
+                if (request.closing) {
+                    void cleanup().catch(() => {
+                        this.cleanupFailed = true
+                        for (const other of this.requests) {
+                            if (other !== request) {
+                                this.cancel(other, new SFTPOperationError('stale'))
+                            }
+                        }
+                    })
+                }
                 if (request.controller.signal.aborted) {
                     void cleanup().catch(() => undefined)
                 }
@@ -208,17 +244,24 @@ export class SFTPCoordinator {
 
     private async release (request: Request): Promise<void> {
         try {
-            // Preserve cleanup errors, but still await every resource and release the slot.
-            const results = await Promise.allSettled([...request.resources].map(close => close()))
-            const failed = results.find(result => result.status === 'rejected')
-            if (failed?.status === 'rejected') {
-                this.cleanupFailed = true
-                for (const other of this.requests) {
-                    if (other !== request) {
-                        this.cancel(other, new SFTPOperationError('stale'))
+            // A late native open may register its handle while an earlier resource
+            // is closing. Drain until no new resources were registered.
+            const processed = new Set<() => Promise<void>>()
+            while (true) {
+                const resources = [...request.resources].filter(close => !processed.has(close))
+                if (!resources.length) { break }
+                resources.forEach(close => processed.add(close))
+                const results = await Promise.allSettled(resources.map(close => close()))
+                const failed = results.find(result => result.status === 'rejected')
+                if (failed?.status === 'rejected') {
+                    this.cleanupFailed = true
+                    for (const other of this.requests) {
+                        if (other !== request) {
+                            this.cancel(other, new SFTPOperationError('stale'))
+                        }
                     }
+                    throw failed.reason
                 }
-                throw failed.reason
             }
         } finally {
             this.active[request.kind]--

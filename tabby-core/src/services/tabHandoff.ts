@@ -8,7 +8,7 @@ interface HandoffTab extends BaseTabComponent {
     sessionHandoffSessionId?: string
     sessionHandoffIndex?: number
     prepareSessionReturn?: () => Promise<boolean>
-    cancelSessionReturn?: () => void
+    cancelSessionReturn?: () => Promise<void>|void
     returnSessionToOwner?: (merging: boolean) => Promise<void>
     prepareSessionHandoff?: () => Promise<SessionHandoff>
     restoreSessionHandoff: (state: string, resume?: SessionHandoff['resume']) => Promise<void>
@@ -102,11 +102,17 @@ export class TabHandoff {
                 if (returning) {
                     const ready = await Promise.all(sessionTabs.map(pane => pane.prepareSessionReturn!().catch(() => false)))
                     if (!ownerStillPresent() || !ready.every(Boolean)) {
-                        sessionTabs.forEach(pane => pane.cancelSessionReturn!())
+                        await Promise.all(sessionTabs.map(pane => pane.cancelSessionReturn!()))
                         this.hostApp.cancelTabReturn(previous)
                         return false
                     }
-                    await Promise.all(sessionTabs.map(pane => pane.returnSessionToOwner!(true)))
+                    try {
+                        await Promise.all(sessionTabs.map(pane => pane.returnSessionToOwner!(true)))
+                    } catch (error) {
+                        await Promise.all(sessionTabs.map(pane => pane.cancelSessionReturn!()))
+                        this.hostApp.cancelTabReturn(previous)
+                        throw error
+                    }
                     if (ownerStillPresent()) {
                         tab.destroy()
                     }

@@ -10,6 +10,7 @@ import { SFTPCoordinator, SFTPOperation, SFTPOperationOptions } from './sftpCoor
 
 // SSH_FXF_EXCL in SFTP v3. russh accepts this flag but does not export it.
 const OPEN_EXCLUSIVE = 0x20
+const TRANSFER_DEADLINE_MS = 24 * 60 * 60 * 1000
 
 export interface SFTPFile {
     name: string
@@ -130,18 +131,18 @@ export class SFTPSession {
 
     async readdir (p: string, options?: SFTPOperationOptions): Promise<SFTPFile[]> {
         this.logger.debug('readdir', p)
-        return this.coordinator.run('listing', this.options(options), async () => {
+        return this.coordinator.run('listing', this.options(options, [p]), async () => {
             const entries = await this.sftp.readDirectory(p)
             return entries.map(entry => this._makeFile(posixPath.join(p, entry.name), entry))
         })
     }
 
     readlink (p: string, options?: SFTPOperationOptions): Promise<string> {
-        return this.coordinator.run('listing', this.options(options), () => this.sftp.readlink(p))
+        return this.coordinator.run('listing', this.options(options, [p]), () => this.sftp.readlink(p))
     }
 
     async stat (p: string, options?: SFTPOperationOptions): Promise<SFTPFile> {
-        return this.coordinator.run('listing', this.options(options), async () => this.statNow(p))
+        return this.coordinator.run('listing', this.options(options, [p]), async () => this.statNow(p))
     }
 
     private async statNow (p: string): Promise<SFTPFile> {
@@ -172,7 +173,7 @@ export class SFTPSession {
     }
 
     async open (p: string, mode: number, options?: SFTPOperationOptions): Promise<SFTPFileHandle> {
-        const operation = await this.coordinator.acquire('transfer', this.options(options, [p]))
+        const operation = await this.coordinator.acquire('transfer', this.transferOptions(options, [p]))
         try {
             operation.check()
             const handle = await this.openNow(p, mode, operation, true)
@@ -217,7 +218,7 @@ export class SFTPSession {
     }
 
     async upload (path: string, transfer: FileUpload, options?: SFTPOperationOptions): Promise<void> {
-        await this.coordinator.run('transfer', this.options(options, [path]), operation => this.uploadNow(path, transfer, operation))
+        await this.coordinator.run('transfer', this.transferOptions(options, [path]), operation => this.uploadNow(path, transfer, operation))
     }
 
     private async uploadNow (path: string, transfer: FileUpload, operation: SFTPOperation): Promise<void> {
@@ -251,10 +252,24 @@ export class SFTPSession {
             // Explicit uploads retain their existing overwrite semantics. Sync must never call this.
             await publishUpload({
                 rename: async (from, to) => { operation.check(); await this.sftp.rename(from, to); operation.check() },
-                stat: p => this.statNow(p),
-                readdir: p => this.sftp.readDirectory(p),
-                unlink: p => this.sftp.removeFile(p),
-            }, tempPath, path, backupPath, (...args) => this.logger.warn(...args))
+                stat: async p => {
+                    operation.check()
+                    const result = await this.statNow(p)
+                    operation.check()
+                    return result
+                },
+                readdir: async p => {
+                    operation.check()
+                    const result = await this.sftp.readDirectory(p)
+                    operation.check()
+                    return result
+                },
+                unlink: async p => {
+                    operation.check()
+                    await this.sftp.removeFile(p)
+                    operation.check()
+                },
+            }, tempPath, path, backupPath, (...args) => this.logger.warn(...args), () => operation.check())
             operation.check()
             transfer.close()
         } catch (e) {
@@ -274,7 +289,7 @@ export class SFTPSession {
     async download (path: string, transfer: FileDownload, options?: SFTPOperationOptions): Promise<void> {
         this.logger.info('Downloading', path)
         try {
-            await this.coordinator.run('transfer', this.options(options, [path]), async operation => {
+            await this.coordinator.run('transfer', this.transferOptions(options, [path]), async operation => {
                 const handle = await this.openNow(path, russh.OPEN_READ, operation)
                 try {
                     while (true) {
@@ -302,6 +317,13 @@ export class SFTPSession {
 
     private options (options?: SFTPOperationOptions, paths?: string[]): SFTPOperationOptions {
         return { ...options, owner: this.owner, generation: this.generation, paths: paths?.map(p => posixPath.normalize(p)) }
+    }
+
+    private transferOptions (options?: SFTPOperationOptions, paths?: string[]): SFTPOperationOptions {
+        return {
+            ...this.options(options, paths),
+            deadline: options?.deadline ?? Date.now() + TRANSFER_DEADLINE_MS,
+        }
     }
 
     private _makeFile (p: string, entry: russh.SFTPDirectoryEntry): SFTPFile {

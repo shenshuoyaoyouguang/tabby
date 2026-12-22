@@ -122,6 +122,7 @@ export class AppService {
 
         // Only the initial main window should open the previous session. A promoted
         // window already has its own tabs, which become the new recovery snapshot.
+        let ownsTabRecovery = this.bootstrapData.isMainWindow
         const restoreSession = this.bootstrapData.isMainWindow
         const ready = config.ready$.toPromise()
         ready.then(async () => {
@@ -136,16 +137,20 @@ export class AppService {
                     this.openNewTabRaw(tab)
                 }
             }
-            this.tabRecovery.enabled = this.bootstrapData.isMainWindow
+            this.tabRecovery.enabled = ownsTabRecovery
         })
         hostWindow.becameMainWindow$.subscribe(async () => {
             await ready
+            ownsTabRecovery = true
             this.tabRecovery.enabled = true
             this.recoveryStateChangedHint.next()
         })
-        hostWindow.windowCloseCancelled$.subscribe(() => {
-            this.tabRecovery.enabled = true
-            this.recoveryStateChangedHint.next()
+        hostWindow.windowCloseCancelled$.subscribe(async () => {
+            await ready
+            if (ownsTabRecovery) {
+                this.tabRecovery.enabled = true
+                this.recoveryStateChangedHint.next()
+            }
         })
 
         this.tabClosed$.subscribe(async tab => {
@@ -179,12 +184,11 @@ export class AppService {
                     tab.title = metadata.tabTitle
                     tab.customTitle = metadata.tabCustomTitle
                     tab.pinned = metadata.tabPinned
+                    tab.icon = metadata.tabIcon
+                    tab.color = metadata.tabColor
                     if (tab instanceof SplitTabComponent && metadata.split) {
                         const { layout, order, focused, maximized } = metadata.split
                         tab.restoreHandoffLayout(layout, order, focused, maximized)
-                    } else {
-                        tab.icon = metadata.tabIcon
-                        tab.color = metadata.tabColor
                     }
                     this.addTabRaw(tab, tabDropIndex(point.x, point.y))
                 } else {
@@ -666,7 +670,10 @@ export class AppService {
     private watchCloseTarget (tab: BaseTabComponent): () => boolean {
         if (tab instanceof SplitTabComponent) {
             const panes = new Set(tab.getAllTabs())
-            return () => this.tabs.includes(tab) && tab.getAllTabs().every(pane => panes.has(pane))
+            return () => {
+                const current = tab.getAllTabs()
+                return this.tabs.includes(tab) && current.length === panes.size && current.every(pane => panes.has(pane))
+            }
         }
         return () => this.tabs.includes(tab)
     }
@@ -754,7 +761,11 @@ export class AppService {
                 }
             }
             if (closeWindow) {
-                await this.tabRecovery.saveTabs(this.tabs)
+                const recoveryTabs = [
+                    ...this.tabs,
+                    ...[...this.detachedOwners.values()].map(owner => owner.tab),
+                ]
+                await this.tabRecovery.saveTabs(recoveryTabs)
             }
             // Never destroy a new tab that was not part of the confirmation pass.
             if (this.tabs.some(tab => !targets.get(tab)?.())) {

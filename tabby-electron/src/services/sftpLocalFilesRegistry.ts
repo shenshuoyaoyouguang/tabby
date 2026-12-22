@@ -32,8 +32,8 @@ function pathParts (relative: string): string[] {
         return []
     }
     const parts = relative.split('/')
-    if (parts.some(part => !part || part === '.' || part === '..' || /[\\:\x00-\x1f\x7f]/.test(part) || (
-        process.platform === 'win32' && (/[. ]$|[<>"|?*]/.test(part) || /^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/i.test(part))
+    if (parts.some(part => !part || part === '.' || part === '..' || /[\\\x00-\x1f\x7f]/.test(part) || (
+        process.platform === 'win32' && (/:|[. ]$|[<>"|?*]/.test(part) || /^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/i.test(part))
     ))) {
         throw new SftpLocalFilesError('invalid-local-path')
     }
@@ -82,7 +82,7 @@ export class ElectronSftpLocalFilesRegistry implements SftpLocalFilesProvider {
         }
 
         return {
-            capabilities: async () => ({ supported: true }),
+            capabilities: async () => ({ supported: true, exclusiveCreate: false }),
             authorizeRoot: async () => this.authorizeRoot(reference),
             revokeRoot: async id => grantFor(id).revoke(),
             lstat: (handle, relative) => run(handle, 'scan', async grant => {
@@ -108,11 +108,10 @@ export class ElectronSftpLocalFilesRegistry implements SftpLocalFilesProvider {
                         if (entries.length === budget.maxEntries) {
                             throw new SftpLocalFilesError('local-budget-exceeded')
                         }
-                        const key = item.name.toLowerCase()
-                        if (names.has(key)) {
+                        if (names.has(item.name)) {
                             throw new SftpLocalFilesError('invalid-local-path')
                         }
-                        names.add(key)
+                        names.add(item.name)
                         const child = [...parts, item.name].join('/')
                         const childParts = pathParts(child)
                         const childStats = await this.verifiedPath(grant, path.join(grant.root, ...childParts), budget.signal)
@@ -173,59 +172,12 @@ export class ElectronSftpLocalFilesRegistry implements SftpLocalFilesProvider {
                 if (!parent.stats.isDirectory()) {
                     throw new SftpLocalFilesError('invalid-local-path')
                 }
-                const target = path.join(parent.target, name)
                 checkOpen(grant, signal)
-                const file = await this.filesystem.open(target, 'wx', 0o600).catch((error: { code?: string }) => {
-                    throw error.code === 'EEXIST' ? new SftpLocalFilesError('local-file-exists') : error
-                })
-                try {
-                    const opened = await file.stat()
-                    const current = await this.locate(grant, [...parts, name], signal)
-                    if (!opened.isFile() || !sameEntry(opened, current.stats)) {
-                        throw new SftpLocalFilesError('local-race-or-permission-error')
-                    }
-                } catch (error) {
-                    // Do not unlink by path: it may no longer identify our file.
-                    await file.close()
-                    throw error
-                }
-                let closing: Promise<void> | undefined = undefined
-                let writing = false
-                let abort: () => void = () => undefined
-                function close (): Promise<void> {
-                    grant.lifetime.signal.removeEventListener('abort', abort)
-                    signal?.removeEventListener('abort', abort)
-                    return closing ??= file.close().catch(error => { throw safeError(error) })
-                }
-                abort = (): void => { void close().catch(() => undefined) }
-                grant.lifetime.signal.addEventListener('abort', abort, { once: true })
-                signal?.addEventListener('abort', abort, { once: true })
-                return {
-                    close,
-                    write: async data => {
-                        checkOpen(grant, signal)
-                        if (closing !== undefined || writing) {
-                            throw new SftpLocalFilesError('local-race-or-permission-error')
-                        }
-                        writing = true
-                        try {
-                            for (let offset = 0; offset < data.byteLength;) {
-                                checkOpen(grant, signal)
-                                const { bytesWritten } = await file.write(data, offset, Math.min(data.byteLength - offset, 256 * 1024), null)
-                                checkOpen(grant, signal)
-                                if (!bytesWritten) {
-                                    throw new SftpLocalFilesError('local-race-or-permission-error')
-                                }
-                                offset += bytesWritten
-                            }
-                        } catch (error) {
-                            await close()
-                            throw safeError(error)
-                        } finally {
-                            writing = false
-                        }
-                    },
-                }
+                // Node's public filesystem API has no atomic root-relative exclusive
+                // create. A pathname can race with parent replacement, while a procfs-
+                // pinned directory can be moved outside the root before creation. Refuse
+                // creation rather than risk writing beyond the user's grant.
+                throw new SftpLocalFilesError('local-capability-unsupported')
             }),
             // No portable fingerprint-conditional local replacement primitive.
             writeApprovedExisting: async handle => {
@@ -257,7 +209,10 @@ export class ElectronSftpLocalFilesRegistry implements SftpLocalFilesProvider {
                 owner.signal.removeEventListener('abort', revoke)
                 lifetime.abort()
             }
-            this.grants.set(grantId, { root, identity, owner, capabilities: new Set(['scan', 'read', 'create']), lifetime, revoke })
+            // There is no portable, race-safe root-relative create primitive in
+            // Node's public API. Reads and scans remain available, while all
+            // local sync destinations are hidden by the planner.
+            this.grants.set(grantId, { root, identity, owner, capabilities: new Set(['scan', 'read']), lifetime, revoke })
             owner.signal.addEventListener('abort', revoke, { once: true })
             return { grantId }
         } catch (error) {

@@ -111,7 +111,13 @@ export class CoreCommandProvider extends CommandProvider {
                     weight: 99,
                     group: 'core:close',
                     hotkey: 'close-tab',
-                    run: tab.effectivelyPinned ? undefined : async () => this.app.closeTab(tab),
+                    run: tab.effectivelyPinned ? undefined : async () => {
+                        if (this.app.tabs.includes(tab)) {
+                            await this.app.closeTab(tab)
+                        } else {
+                            tab.destroy()
+                        }
+                    },
                 })
             }
 

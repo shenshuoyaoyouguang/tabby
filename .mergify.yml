@@ -1,6 +1,7 @@
 pull_request_rules:
   - name: automatic merge on CI success and review
     conditions:
+    - "status-success=Lint"
     - "status-success=Windows-Build (x64, x86_64-pc-windows-msvc)"
     - "status-success=Windows-Build (arm64, aarch64-pc-windows-msvc)"
     - "status-success=Linux-Build (x64, amd64, x86_64-unknown-linux-gnu, ubuntu-24.04)"
