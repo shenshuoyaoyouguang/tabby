@@ -80,6 +80,7 @@ await runInterruptible(async signal => {
             }, downloadPath)
             const window = await desktop.firstWindow({ timeout: 20_000 })
             window.setDefaultTimeout(10_000)
+            await window.setViewportSize({ width: 1440, height: 900 })
             window.on('console', message => console.log(`[renderer:${message.type()}] ${message.text()}`))
             window.on('pageerror', error => console.error('[renderer:pageerror]', error))
             // Launch the configured SSH profile through the profile tree's
