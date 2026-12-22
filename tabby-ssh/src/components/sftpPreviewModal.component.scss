@@ -45,6 +45,23 @@
     white-space: pre-wrap;
 }
 
+.preview-editor {
+    display: block;
+    min-height: 55vh;
+    width: 100%;
+    resize: vertical;
+    border: 1px solid rgba(white, .12);
+    border-radius: .25rem;
+    background: rgba(black, .24);
+    color: inherit;
+    font-family: var(--sftp-preview-mono);
+    font-size: .875rem;
+    line-height: 1.6;
+    padding: 1rem;
+    tab-size: 2;
+    white-space: pre;
+}
+
 .preview-image {
     display: block;
     margin: 0 auto;

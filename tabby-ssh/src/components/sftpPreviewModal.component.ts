@@ -52,12 +52,33 @@ export class SFTPPreviewModalComponent implements OnDestroy {
     followAllowed = true
     followSeconds = 5
     preview?: SFTPPreview<DisplayPreview>
+    editing = false
+    editingText = ''
+    confirmOverwrite = false
+    confirmDiscard = false
+    discardClosing = false
+    saving = false
+    private openEditorOnLoad = false
+    saveError = ''
+    private saveText?: (text: string) => Promise<void>
 
     constructor (public modal: NgbActiveModal, private changeDetector: ChangeDetectorRef) { }
 
-    load (name: string, remotePath: string, source: PreviewSource, followAllowed: boolean, seconds: number): void {
+    get canEdit (): boolean { return !!this.saveText }
+
+    beginEditing (): void {
+        const content = this.preview?.content
+        if (content?.kind === 'text') {
+            this.startEditing(content.text)
+        }
+    }
+
+    load (name: string, remotePath: string, source: PreviewSource, followAllowed: boolean, seconds: number,
+        saveText?: (text: string) => Promise<void>, openEditorOnLoad = false): void {
         this.name = name
         this.remotePath = remotePath
+        this.saveText = saveText
+        this.openEditorOnLoad = openEditorOnLoad
         this.configureFollow(followAllowed, seconds)
         this.preview = new SFTPPreview({
             source,
@@ -65,9 +86,79 @@ export class SFTPPreviewModalComponent implements OnDestroy {
             seconds: () => this.followSeconds,
             prepare: preparePreview,
             dispose: disposePreview,
-            changed: () => this.changeDetector.markForCheck(),
+            changed: () => {
+                if (this.openEditorOnLoad && !this.editing && this.preview?.content?.kind === 'text') {
+                    this.beginEditing()
+                    this.openEditorOnLoad = false
+                }
+                this.changeDetector.markForCheck()
+            },
         })
         this.preview.refresh()
+    }
+
+    startEditing (text: string): void {
+        if (!this.saveText) { return }
+        this.editing = true
+        this.editingText = text
+        this.confirmOverwrite = false
+        this.confirmDiscard = false
+        this.saveError = ''
+        this.preview?.setFollow(false)
+    }
+
+    stopEditing (): void {
+        this.editing = false
+        this.confirmOverwrite = false
+        this.confirmDiscard = false
+        this.discardClosing = false
+        this.saveError = ''
+    }
+
+    requestClose (): void {
+        if (this.editing && this.preview?.content?.kind === 'text' && this.editingText !== this.preview.content.text) {
+            this.confirmDiscard = true
+            this.discardClosing = true
+            return
+        }
+        this.modal.dismiss()
+    }
+
+    handleEditorEscape (event: KeyboardEvent): void {
+        event.stopPropagation()
+        this.requestClose()
+    }
+
+    requestStopEditing (): void {
+        if (this.editing && this.preview?.content?.kind === 'text' && this.editingText !== this.preview.content.text) {
+            this.confirmDiscard = true
+            this.discardClosing = false
+            return
+        }
+        this.stopEditing()
+    }
+
+    discardChanges (): void {
+        const close = this.discardClosing
+        this.editing = false
+        this.confirmDiscard = false
+        this.discardClosing = false
+        if (close) { this.modal.dismiss() }
+    }
+
+    async confirmSave (): Promise<void> {
+        if (!this.saveText || this.saving) { return }
+        this.saving = true
+        this.saveError = ''
+        try {
+            await this.saveText(this.editingText)
+            this.modal.close('saved')
+        } catch (error) {
+            this.saveError = error instanceof Error ? error.message : String(error)
+        } finally {
+            this.saving = false
+            this.changeDetector.markForCheck()
+        }
     }
 
     configureFollow (allowed: boolean, seconds: number): void {

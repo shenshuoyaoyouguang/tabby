@@ -7,7 +7,7 @@ import ts from 'typescript'
 import type { SFTPPanelComponent } from '../src/components/sftpPanel.component'
 import type { SFTPFile } from '../src/session/sftp'
 import { SFTPOperationError } from '../src/session/sftpCoordinator'
-import { PreviewError, previewFollowSeconds } from '../src/session/sftpPreview'
+import { PreviewError, previewFollowSeconds, supportsTextPreview } from '../src/session/sftpPreview'
 
 const source = readFileSync(new URL('../src/components/sftpPanel.component.ts', import.meta.url), 'utf8')
 const { outputText } = ts.transpileModule(source, { compilerOptions: {
@@ -30,7 +30,7 @@ new Function('require', 'module', 'exports', outputText)((name: string) => {
         }
         case 'rxjs': return { Subscription }
         case 'russh': return { OPEN_READ: 1 }
-        case '../session/sftpPreview': return { PreviewError, previewFollowSeconds }
+        case '../session/sftpPreview': return { PreviewError, previewFollowSeconds, supportsTextPreview }
         case '../session/sftpCoordinator': return { SFTPOperationError }
         case './sshTab.component':
         case './sftpCreateDirectoryModal.component':
@@ -215,4 +215,66 @@ test('disconnected rows do not build or open a context menu', async t => {
     let prevented = false
     await panel.showContextMenu(item('old.txt'), { preventDefault: () => { prevented = true } } as never)
     assert.equal(prevented, true)
+})
+
+test('double-clicking a directory opens it and the up action returns to its parent', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] })
+    const { panel, init, calls } = createPanel()
+    t.after(() => panel.ngOnDestroy())
+    await drain()
+    calls[0].resolve([])
+    await init
+
+    const directory = { ...item('child'), fullPath: '/child', isDirectory: true }
+    panel.handleItemDoubleClick(directory, { preventDefault: () => undefined, stopPropagation: () => undefined } as never)
+    await drain()
+    assert.equal(calls[1].path, '/child')
+    calls[1].resolve([])
+    await drain()
+
+    panel.goUp()
+    t.mock.timers.tick(100)
+    await drain()
+    assert.equal(calls[2].path, '/')
+    calls[2].resolve([])
+})
+
+test('text edit eligibility matches the preview loader supported extensions', () => {
+    const panel = Object.create(componentModule.exports.SFTPPanelComponent!.prototype) as SFTPPanelComponent
+    const isEditable = (panel as unknown as { isEditableTextFile: (file: SFTPFile) => boolean }).isEditableTextFile.bind(panel)
+    const supported = ['plain', 'notes.txt', 'events.log', 'readme.md', 'table.csv', 'data.tsv', 'settings.ini',
+        'service.conf', 'service.cfg', 'deploy.yaml', 'deploy.yml', 'package.json', 'events.jsonl', 'config.toml']
+    const unsupported = ['app.js', 'script.py', 'index.html', 'style.css', 'image.png', 'archive.zip']
+
+    for (const name of supported) {
+        assert.equal(isEditable(item(name)), true, `${name} should be editable`)
+        assert.equal(supportsTextPreview(name), true, `${name} should be previewable`)
+    }
+    for (const name of unsupported) {
+        assert.equal(isEditable(item(name)), false, `${name} should not open the editor`)
+        assert.equal(supportsTextPreview(name), false, `${name} is not supported by text preview`)
+    }
+    assert.equal(isEditable({ ...item('directory.txt'), isDirectory: true }), false)
+    assert.equal(isEditable({ ...item('link.txt'), isSymlink: true }), false)
+})
+
+test('switching workspace views stops file polling and returning refreshes the listing', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] })
+    const { panel, init, calls } = createPanel()
+    t.after(() => panel.ngOnDestroy())
+    await drain()
+    calls[0].resolve([])
+    await init
+
+    panel.setView('monitor')
+    assert.equal((panel as unknown as { visible: boolean }).visible, false)
+    panel.refreshDirectory()
+    t.mock.timers.tick(100)
+    assert.equal(calls.length, 1)
+
+    panel.setView('files')
+    t.mock.timers.tick(100)
+    await drain()
+    assert.equal(calls.length, 2)
+    calls[1].resolve([])
 })

@@ -46,6 +46,11 @@ export class PreviewError extends Error {
 
 const textExtensions = new Set(['', '.txt', '.text', '.log', '.md', '.csv', '.tsv', '.json', '.jsonl', '.ini', '.conf', '.cfg', '.yaml', '.yml', '.toml'])
 
+export function supportsTextPreview (name: string): boolean {
+    const ext = (/\.[^.]+$/.exec(name.toLowerCase()))?.[0] ?? ''
+    return textExtensions.has(ext)
+}
+
 function previewType (name: string): 'text'|ImageType {
     const ext = (/\.[^.]+$/.exec(name.toLowerCase()))?.[0] ?? ''
     switch (ext) {

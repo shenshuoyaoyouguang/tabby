@@ -3,7 +3,7 @@
         .preview-label.text-info(translate) Read-only preview
         h4.modal-title#sftp-preview-title {{name}}
         .preview-path.text-muted {{remotePath}}
-    button.btn-close(type='button', [attr.aria-label]='"Close"|translate', (click)='modal.dismiss()')
+    button.btn-close(type='button', [disabled]='saving', [attr.aria-label]='"Close"|translate', (click)='requestClose()')
 
 ng-container(*ngIf='preview as model')
     .preview-status(aria-live='polite')
@@ -19,14 +19,35 @@ ng-container(*ngIf='preview as model')
             span(*ngSwitchCase='"disconnected"', translate) The SFTP connection is closed.
         ng-container(*ngIf='model.content as content')
             span.preview-dimensions.ms-auto(*ngIf='content.kind === "image"') {{content.width}} × {{content.height}} px
+        span.text-warning(*ngIf='confirmOverwrite', role='alert', translate) Saving will replace the existing remote file. Confirm only if this edit is intentional.
+        span.text-warning(*ngIf='confirmDiscard', role='alert', translate) Discard your unsaved changes?
+        span.text-danger(*ngIf='saveError', role='alert') {{ saveError }}
 
     .modal-body.preview-body(*ngIf='model.content as content')
-        pre.preview-text(*ngIf='content.kind === "text"', tabindex='0', [textContent]='content.text')
+        textarea.preview-editor(
+            *ngIf='content.kind === "text" && editing',
+            [value]='editingText',
+            (input)='editingText = $any($event.target).value',
+            [disabled]='saving',
+            spellcheck='false',
+            autofocus,
+            (keydown.escape)='handleEditorEscape($event)',
+            aria-label='Edit remote text file'
+        )
+        pre.preview-text(*ngIf='content.kind === "text" && !editing', tabindex='0', [textContent]='content.text')
         img.preview-image(*ngIf='content.kind === "image"', [src]='content.url', [alt]='name')
 
     .modal-footer
-        label.form-check.form-switch.me-auto(*ngIf='followAllowed && model.content && model.problem !== "disconnected"')
+        label.form-check.form-switch.me-auto(*ngIf='followAllowed && model.content && model.problem !== "disconnected" && !editing')
             input.form-check-input(type='checkbox', [checked]='model.following', (change)='model.setFollow($any($event.target).checked)')
             span.form-check-label(translate) Follow updates
-        button.btn.btn-secondary(type='button', *ngIf='model.problem !== "disconnected" && model.problem !== "unsupported" && model.problem !== "too-large"', (click)='model.refresh()', [disabled]='model.updating', translate) Refresh
-        button.btn.btn-primary(type='button', *ngIf='model.problem !== "disconnected"', (click)='modal.close(true)', translate) Download
+        button.btn.btn-secondary(type='button', *ngIf='!editing && model.problem !== "disconnected" && model.problem !== "unsupported" && model.problem !== "too-large"', (click)='model.refresh()', [disabled]='model.updating', translate) Refresh
+        button.btn.btn-primary(type='button', *ngIf='!editing && model.problem !== "disconnected"', (click)='modal.close(true)', translate) Download
+        button.btn.btn-outline-primary(type='button', *ngIf='canEdit && model.content?.kind === "text" && !editing', (click)='beginEditing()', translate) Edit file
+        ng-container(*ngIf='editing')
+            button.btn.btn-secondary(type='button', (click)='requestStopEditing()', [disabled]='saving', translate) Cancel edit
+            button.btn.btn-primary(type='button', *ngIf='!confirmOverwrite', (click)='confirmOverwrite = true', [disabled]='saving', translate) Save changes
+            button.btn.btn-warning(type='button', *ngIf='confirmOverwrite', (click)='confirmSave()', [disabled]='saving', translate) {{ saving ? 'Saving…' : 'Confirm overwrite' }}
+        ng-container(*ngIf='confirmDiscard')
+            button.btn.btn-secondary(type='button', (click)='confirmDiscard = false', translate) Keep editing
+            button.btn.btn-danger(type='button', (click)='discardChanges()', translate) Discard changes
