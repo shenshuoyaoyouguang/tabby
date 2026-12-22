@@ -1,0 +1,1283 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Tabby · SFTP 工作区原型</title>
+  <style>
+    :root {
+      --bg: #101216;
+      --surface: #171a20;
+      --surface-2: #1d2129;
+      --surface-3: #242a34;
+      --border: #2b313c;
+      --text: #e5e9f0;
+      --muted: #929baa;
+      --subtle: #687283;
+      --accent: #83b4ff;
+      --accent-strong: #4389ed;
+      --green: #62d49a;
+      --amber: #f1bd62;
+      --red: #f27d83;
+      --purple: #ba9cff;
+      --radius: 9px;
+      font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      color: var(--text);
+      background: var(--bg);
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; min-width: 320px; height: 100vh; min-height: 100vh; overflow: hidden; background: var(--bg); color: var(--text); }
+    button, select { font: inherit; }
+    button { color: inherit; }
+    .app-shell { height: 100vh; height: 100dvh; display: flex; flex-direction: column; overflow: hidden; }
+    .titlebar { height: 48px; flex: 0 0 48px; display: flex; align-items: center; gap: 18px; padding: 0 16px; border-bottom: 1px solid #252a33; background: #13161b; }
+    .brand { display: flex; align-items: center; gap: 9px; font-weight: 700; letter-spacing: .01em; }
+    .brand-mark { width: 22px; height: 22px; display: grid; place-items: center; border-radius: 6px; color: #10151d; background: var(--accent); font-size: 13px; font-weight: 900; }
+    .title-sep { height: 20px; width: 1px; background: var(--border); }
+    .window-tabs { display: flex; gap: 3px; align-self: stretch; align-items: end; }
+    .window-tab { padding: 10px 14px 9px; border: 0; border-bottom: 2px solid transparent; color: var(--muted); background: transparent; font-size: 13px; }
+    .window-tab.active { color: var(--text); border-bottom-color: var(--accent); }
+    .title-spacer { flex: 1; }
+    .window-actions { display: flex; gap: 7px; }
+    .window-dot { width: 11px; height: 11px; border-radius: 50%; background: #4b5360; }
+    .window-dot:nth-child(1) { background: #e16a69; } .window-dot:nth-child(2) { background: #e5b353; } .window-dot:nth-child(3) { background: #5dbd79; }
+    .connection-bar { height: 58px; flex: 0 0 58px; display: flex; align-items: center; gap: 13px; padding: 0 22px; border-bottom: 1px solid var(--border); background: var(--surface); }
+    .connection-icon { width: 32px; height: 32px; display: grid; place-items: center; border: 1px solid #34533f; border-radius: 8px; color: var(--green); background: #19251e; }
+    .connection-title { font-size: 13px; font-weight: 650; }
+    .connection-subtitle { margin-top: 3px; color: var(--muted); font-size: 11px; }
+    .connection-spacer { flex: 1; }
+    .status-pill { display: inline-flex; align-items: center; gap: 7px; padding: 5px 9px; border: 1px solid #2c4939; border-radius: 999px; color: #a3e7bf; background: #18241d; font-size: 11px; white-space: nowrap; }
+    .status-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--green); box-shadow: 0 0 0 3px #62d49a18; }
+    .icon-button { width: 32px; height: 32px; display: grid; place-items: center; border: 1px solid transparent; border-radius: 7px; color: var(--muted); background: transparent; cursor: pointer; }
+    .icon-button:hover { color: var(--text); background: var(--surface-3); }
+    .workspace { display: flex; flex: 1; min-height: 0; }
+    .rail { width: 54px; flex: 0 0 54px; display: flex; align-items: center; flex-direction: column; gap: 10px; padding: 13px 0; border-right: 1px solid var(--border); background: #14171c; }
+    .rail-button { width: 34px; height: 34px; display: grid; place-items: center; border: 0; border-radius: 8px; color: var(--subtle); background: transparent; cursor: pointer; }
+    .rail-button.active { color: var(--accent); background: #243244; }
+    .rail-bottom { flex: 1; }
+    .main { min-width: 0; min-height: 0; flex: 1; display: flex; flex-direction: column; }
+    .page-heading { display: flex; align-items: center; min-height: 76px; padding: 15px 24px 13px; gap: 14px; }
+    .heading-copy { flex: 1; }
+    h1 { margin: 0; font-size: 19px; font-weight: 650; letter-spacing: -.02em; }
+    .heading-description { margin-top: 5px; color: var(--muted); font-size: 12px; }
+    .heading-actions { display: flex; gap: 8px; align-items: center; }
+    .button { display: inline-flex; align-items: center; justify-content: center; gap: 7px; flex: 0 0 auto; min-height: 33px; padding: 0 11px; border: 1px solid #39414d; border-radius: 7px; color: var(--text); background: var(--surface-2); font-size: 12px; white-space: nowrap; cursor: pointer; transition: background .15s, border-color .15s; }
+    .button:hover:not(:disabled) { border-color: #536174; background: #282f3a; }
+    .button.primary { border-color: #4889e8; color: #fff; background: #397fe0; }
+    .button.primary:hover:not(:disabled) { background: #4a91f1; }
+    .button:disabled { color: #697382; border-color: #303640; background: #1b1e24; cursor: not-allowed; }
+    .button.quiet { color: var(--muted); background: transparent; border-color: transparent; }
+    .button.danger { color: #ff9ba0; border-color: #59363c; background: #291d21; }
+    .tabs-row { display: flex; align-items: stretch; gap: 12px; padding: 0 24px; border-bottom: 1px solid var(--border); }
+    .feature-tabs { display: flex; align-self: stretch; gap: 21px; }
+    .feature-tab { position: relative; display: flex; align-items: center; gap: 7px; padding: 12px 2px 11px; border: 0; color: var(--muted); background: transparent; font-size: 12px; cursor: pointer; }
+    .feature-tab.active { color: var(--text); }
+    .feature-tab.active::after { position: absolute; right: 0; bottom: -1px; left: 0; height: 2px; background: var(--accent); content: ""; }
+    .tab-count { padding: 1px 6px; border-radius: 10px; color: #aab2bf; background: #292f39; font-size: 10px; }
+    .monitor-entry { display: inline-flex; align-items: center; align-self: center; gap: 7px; min-height: 30px; padding: 0 10px; border: 1px solid var(--border); border-radius: 999px; color: var(--muted); background: var(--surface); font-size: 11px; white-space: nowrap; cursor: pointer; transition: background .15s, border-color .15s, color .15s; }
+    .monitor-entry:hover { color: var(--text); border-color: #445366; background: var(--surface-2); }
+    .monitor-entry-dot { width: 6px; height: 6px; flex: 0 0 auto; border-radius: 50%; background: var(--green); box-shadow: 0 0 0 3px #62d49a18; }
+    .monitor-entry[aria-expanded="false"]:not(.focus-active) .monitor-entry-dot { background: var(--subtle); box-shadow: none; }
+    .monitor-entry[aria-expanded="true"], .monitor-entry.focus-active { color: var(--text); border-color: #34506f; background: #1c2837; }
+    .monitor-entry-state { color: var(--muted); font-size: 10px; }
+    .content { display: none; flex: 1; min-width: 0; min-height: 0; overflow: hidden; }
+    .content.active { display: flex; }
+    .workspace-body { position: relative; display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; }
+    .workspace-views { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; }
+    .monitor-dock { position: relative; display: flex; flex: 0 0 auto; flex-direction: column; min-width: 0; border-bottom: 1px solid var(--border); background: #14171c; overflow: hidden; }
+    .monitor-dock[hidden] { display: none; }
+    .workspace-body.dock-expanded:not(.dock-side) .monitor-dock { height: var(--dock-top-h, 176px); }
+    .workspace-body.dock-side { display: grid; grid-template-columns: minmax(0, 1fr) var(--dock-side-w, 304px); grid-template-areas: "views dock"; }
+    .workspace-body.dock-side .workspace-views { grid-area: views; }
+    .workspace-body.dock-side .monitor-dock { grid-area: dock; align-self: stretch; min-height: 0; border-bottom: 0; border-left: 1px solid var(--border); overflow: auto; }
+    .dock-head { display: flex; flex: 0 0 auto; align-items: center; gap: 8px; min-height: 38px; padding: 4px 12px; }
+    .dock-title { display: flex; align-items: baseline; gap: 7px; min-width: 0; white-space: nowrap; }
+    .dock-title strong { font-size: 12px; font-weight: 600; }
+    .dock-title span { overflow: hidden; color: var(--muted); font-size: 10px; text-overflow: ellipsis; }
+    .dock-status { flex: 0 0 auto; gap: 5px; padding: 3px 8px; font-size: 10px; }
+    .dock-updated { color: var(--muted); font-size: 10px; white-space: nowrap; }
+    .dock-actions { display: flex; flex: 0 0 auto; align-items: center; gap: 5px; margin-left: auto; }
+    .dock-btn { display: inline-flex; align-items: center; justify-content: center; gap: 4px; min-height: 27px; padding: 0 8px; border: 1px solid #343c48; border-radius: 6px; color: var(--muted); background: transparent; font-size: 10px; white-space: nowrap; cursor: pointer; transition: background .15s, color .15s, border-color .15s; }
+    .dock-btn:hover { color: var(--text); border-color: #485364; background: var(--surface-3); }
+    .dock-btn.focus-btn { color: var(--accent); border-color: #34506f; background: #172231; }
+    .dock-btn.icon { width: 27px; padding: 0; font-size: 14px; line-height: 1; }
+    .dock-btn:focus-visible, .monitor-entry:focus-visible, .dock-resize:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    .dock-position-btn { display: none; }
+    .dock-compact-only { display: none; }
+    .dock-metrics { display: flex; flex: 0 0 auto; align-items: center; min-height: 30px; padding: 0 12px 5px; overflow: hidden; }
+    .dock-metric { display: inline-flex; align-items: baseline; gap: 5px; flex: 0 0 auto; margin-right: 13px; padding-right: 13px; border-right: 1px solid var(--border); white-space: nowrap; }
+    .dock-metric-label { color: var(--muted); font-size: 10px; }
+    .dock-metric-value { color: var(--text); font: 600 13px/1.2 ui-monospace, SFMono-Regular, Menlo, monospace; font-variant-numeric: tabular-nums; }
+    .dock-metric-unit { color: var(--muted); font-size: 10px; font-weight: 400; }
+    .dock-metrics-note { margin-left: auto; color: var(--muted); font-size: 10px; white-space: nowrap; }
+    .dock-detail { display: none; flex: 1; min-height: 0; gap: 9px; padding: 2px 12px 12px; overflow: auto; }
+    .workspace-body.dock-expanded:not(.dock-side) .dock-detail { display: grid; grid-template-columns: 1.15fr 1fr 1fr; align-items: stretch; }
+    .workspace-body.dock-side .dock-head { flex-wrap: wrap; gap: 6px 8px; padding: 10px 12px 6px; }
+    .workspace-body.dock-side .dock-title { flex: 1 1 140px; }
+    .workspace-body.dock-side .dock-actions { order: 4; flex: 1 1 100%; flex-wrap: wrap; margin-left: 0; }
+    .workspace-body.dock-side .dock-updated { order: 5; flex: 1 1 100%; }
+    .workspace-body.dock-side .dock-metrics { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; padding: 4px 12px 10px; overflow: visible; }
+    .workspace-body.dock-side .dock-metric { justify-content: space-between; margin: 0; padding: 8px 9px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); }
+    .workspace-body.dock-side .dock-metrics-note { grid-column: 1 / -1; margin: 0; }
+    .workspace-body.dock-side .dock-detail { display: grid; grid-template-columns: 1fr; gap: 9px; padding: 0 12px 16px; overflow: visible; }
+    .dock-detail-card { min-width: 0; padding: 9px 10px; border: 1px solid var(--border); border-radius: 7px; background: var(--surface); }
+    .dock-detail-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-bottom: 7px; white-space: nowrap; }
+    .dock-detail-head strong { font-size: 10px; font-weight: 600; }
+    .dock-detail-head span { overflow: hidden; color: var(--muted); font-size: 9px; text-overflow: ellipsis; }
+    .dock-spark { height: 28px; display: flex; align-items: end; gap: 3px; }
+    .dock-spark i { flex: 1; border-radius: 2px 2px 0 0; background: #477cc0; opacity: .72; }
+    .dock-detail-foot { margin-top: 6px; color: var(--muted); font-size: 9px; white-space: nowrap; }
+    .dock-bar-row { display: flex; align-items: center; gap: 6px; min-height: 19px; color: var(--muted); font-size: 9px; }
+    .dock-bar-row span:first-child { width: 34px; flex: 0 0 auto; }
+    .dock-bar { flex: 1; height: 4px; overflow: hidden; border-radius: 4px; background: #2b3039; }
+    .dock-bar i { display: block; height: 100%; border-radius: inherit; background: var(--accent-strong); }
+    .dock-bar i.warn { background: #d4a54e; }
+    .dock-bar-row b { width: 34px; flex: 0 0 auto; color: #cbd2dc; font: 500 10px/1.4 ui-monospace, monospace; text-align: right; }
+    .dock-kv { display: flex; justify-content: space-between; gap: 8px; min-height: 19px; color: var(--muted); font-size: 9px; }
+    .dock-kv b { color: #cbd2dc; font-weight: 500; white-space: nowrap; }
+    .dock-resize { display: none; }
+    .dock-expanded .dock-resize { display: block; position: absolute; z-index: 3; touch-action: none; }
+    .dock-expanded:not(.dock-side) .dock-resize { right: 0; bottom: 0; left: 0; height: 11px; cursor: row-resize; }
+    .dock-expanded:not(.dock-side) .dock-resize::after { position: absolute; right: 46%; bottom: 3px; left: 46%; height: 3px; border-radius: 3px; background: #3d4756; content: ""; }
+    .dock-side .dock-resize { top: 0; bottom: 0; left: 0; width: 10px; cursor: col-resize; }
+    .dock-side .dock-resize::after { position: absolute; top: 46%; bottom: 46%; left: 3px; width: 3px; border-radius: 3px; background: #3d4756; content: ""; }
+    body.dock-resizing { user-select: none; }
+    .monitor-focus-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-bottom: 12px; padding: 8px 10px; border: 1px solid #34506f; border-radius: 7px; color: var(--muted); background: #172231; font-size: 11px; }
+    .monitor-focus-bar[hidden] { display: none; }
+    .monitor-focus-bar strong { color: var(--text); font-size: 11px; font-weight: 600; }
+    .monitor-focus-bar .toolbar-spacer { flex: 1; }
+    .monitor-focus-bar .button { min-height: 28px; font-size: 11px; }
+    .app-shell.monitor-focus .page-heading { display: none; }
+    .files-view { flex: 1 1 auto; min-height: 0; width: 100%; height: 100%; overflow: hidden; display: grid; grid-template-columns: minmax(400px, 1fr) minmax(270px, 320px); }
+    .files-main { min-width: 0; display: flex; flex-direction: column; border-right: 1px solid var(--border); }
+    .pathbar { display: flex; align-items: center; gap: 6px; min-height: 43px; padding: 0 18px; border-bottom: 1px solid var(--border); color: var(--muted); font-size: 11px; }
+    .breadcrumbs { display: flex; min-width: 0; align-items: center; gap: 6px; overflow: hidden; white-space: nowrap; }
+    .crumb { padding: 3px 0; border: 0; color: var(--muted); background: transparent; font-size: 11px; cursor: pointer; }
+    .crumb:hover, .crumb.current { color: var(--text); }
+    .crumb-separator { color: var(--subtle); }
+    .pathbar strong { color: var(--text); font-weight: 550; }
+    .path-root { color: var(--accent); }
+    .list-toolbar { display: flex; align-items: center; gap: 9px; min-height: 46px; padding: 0 15px; border-bottom: 1px solid var(--border); }
+    .search { width: min(250px, 45%); height: 29px; padding: 0 9px; border: 1px solid var(--border); border-radius: 6px; outline: 0; color: var(--text); background: #13161b; font-size: 11px; }
+    .search:focus { border-color: #4c79b2; }
+    .toolbar-spacer { flex: 1; }
+    .select-label { color: var(--muted); font-size: 11px; }
+    .table-wrap { flex: 1; overflow: auto; }
+    .file-table { width: 100%; border-collapse: collapse; text-align: left; }
+    .file-table th { position: sticky; top: 0; z-index: 1; height: 34px; padding: 0 11px; border-bottom: 1px solid var(--border); color: var(--subtle); background: #171a20; font-size: 10px; font-weight: 550; }
+    .file-table th:first-child, .file-table td:first-child { padding-left: 19px; }
+    .file-table td { height: 42px; padding: 0 11px; border-bottom: 1px solid #252a32; color: #c4cad3; font-size: 11px; white-space: nowrap; }
+    .file-table tr { cursor: pointer; }
+    .file-table tbody tr:hover { background: #20252e; }
+    .file-table tbody tr.selected { background: #223044; box-shadow: inset 2px 0 0 var(--accent); }
+    .file-table tbody tr:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
+    .file-name { display: flex; align-items: center; gap: 9px; color: var(--text); font-weight: 520; }
+    .file-icon { width: 17px; color: var(--accent); text-align: center; font-size: 14px; }
+    .file-icon.folder { color: #e5b65c; }
+    .muted-cell { color: var(--muted) !important; }
+    .file-footer { display: flex; justify-content: space-between; align-items: center; min-height: 36px; padding: 0 17px; border-top: 1px solid var(--border); color: var(--subtle); font-size: 10px; }
+    .preview-pane { display: flex; min-width: 0; flex-direction: column; background: #14171c; }
+    .preview-head { display: flex; align-items: center; gap: 9px; min-height: 55px; padding: 0 15px; border-bottom: 1px solid var(--border); }
+    .preview-title { min-width: 0; flex: 1; overflow: hidden; font-size: 12px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+    .preview-label { color: var(--accent); font-size: 10px; }
+    .preview-meta { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; padding: 13px 15px; border-bottom: 1px solid var(--border); }
+    .meta-label { margin-bottom: 4px; color: var(--subtle); font-size: 9px; text-transform: uppercase; letter-spacing: .07em; }
+    .meta-value { color: #c5ccd6; font-size: 10px; }
+    .preview-code { flex: 1; min-height: 160px; overflow: auto; margin: 0; padding: 14px 13px; color: #c1cad7; background: #12151a; font: 10px/1.8 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre; }
+    .preview-bottom { padding: 10px 14px; border-top: 1px solid var(--border); }
+    .follow-row { display: flex; align-items: center; justify-content: space-between; margin-bottom: 11px; color: #c6ccd5; font-size: 10px; }
+    .switch { position: relative; width: 28px; height: 16px; border: 0; border-radius: 12px; background: #3b424d; cursor: pointer; }
+    .switch::after { position: absolute; top: 2px; left: 2px; width: 12px; height: 12px; border-radius: 50%; background: #b8c0cb; content: ""; transition: transform .15s; }
+    .switch.on { background: #397fe0; } .switch.on::after { transform: translateX(12px); background: #fff; }
+    .preview-actions { display: flex; gap: 7px; }
+    .preview-actions .button { flex: 1; min-height: 30px; font-size: 10px; }
+    .preview-hint { padding: 10px 14px; border-top: 1px solid var(--border); color: var(--muted); font-size: 9px; line-height: 1.5; }
+    .editor-screen { position: fixed; z-index: 6; inset: 48px 0 0; display: flex; flex-direction: column; background: var(--bg); }
+    .editor-screen[hidden] { display: none; }
+    .editor-screen-head { display: flex; min-height: 64px; align-items: center; gap: 12px; padding: 0 22px; border-bottom: 1px solid var(--border); background: var(--surface); }
+    .editor-head-actions { display: flex; flex: 0 0 auto; align-items: center; gap: 12px; }
+    .editor-path { min-width: 0; flex: 1; }
+    .editor-path strong { display: block; overflow: hidden; font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }
+    .editor-path span { display: block; margin-top: 4px; overflow: hidden; color: var(--muted); font: 10px ui-monospace, monospace; text-overflow: ellipsis; white-space: nowrap; }
+    .editor-main { display: flex; flex: 1; min-height: 0; flex-direction: column; margin: 18px auto; width: min(1100px, calc(100% - 36px)); overflow: hidden; border: 1px solid var(--border); border-radius: var(--radius); background: #12151a; }
+    .editor-toolbar { display: flex; min-height: 40px; align-items: center; gap: 8px; padding: 0 12px; border-bottom: 1px solid var(--border); color: var(--muted); background: #171a20; font-size: 10px; }
+    .editor-toolbar strong { color: #c8d0dc; font-weight: 550; }
+    .editor-toolbar .toolbar-spacer { flex: 1; }
+    .editor-dirty { color: var(--amber); }
+    .editor-canvas { display: flex; flex: 1; min-height: 0; overflow: auto; padding: 18px 0; }
+    .editor-gutter { min-width: 46px; padding: 0 12px 0 0; color: #566171; text-align: right; font: 12px/1.85 ui-monospace, SFMono-Regular, Menlo, monospace; user-select: none; }
+    .code-editor { width: 100%; min-height: 100%; resize: none; padding: 0 20px 0 0; border: 0; outline: 0; color: #d0d7e2; background: transparent; font: 12px/1.85 ui-monospace, SFMono-Regular, Menlo, monospace; tab-size: 2; white-space: pre; }
+    .editor-screen-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; min-height: 43px; padding: 8px 22px; border-top: 1px solid var(--border); color: var(--muted); font-size: 10px; }
+    .editor-monitor-strip { display: flex; flex: 0 0 auto; align-items: center; gap: 10px; min-height: 32px; padding: 0 22px; border-bottom: 1px solid var(--border); overflow: hidden; color: var(--muted); background: #13161b; font-size: 10px; white-space: nowrap; }
+    .editor-monitor-strip[hidden] { display: none; }
+    .editor-monitor-strip .ems-title { color: var(--text); font-size: 11px; font-weight: 600; }
+    .editor-monitor-strip .ems-status { display: inline-flex; align-items: center; gap: 5px; color: #a3e7bf; }
+    .editor-monitor-strip b { color: #cbd2dc; font-weight: 550; font-variant-numeric: tabular-nums; }
+    .editor-monitor-strip .ems-updated { margin-left: auto; }
+    .monitor-view, .sync-view { flex: 1 1 auto; width: 100%; min-height: 0; padding: 20px 24px 28px; overflow: auto; }
+    .section-heading { display: flex; align-items: center; gap: 10px; margin: 1px 0 15px; }
+    .section-heading h2 { flex: 0 0 auto; margin: 0; font-size: 13px; font-weight: 620; white-space: nowrap; }
+    .section-heading span { color: var(--muted); font-size: 10px; }
+    .section-heading .toolbar-spacer { flex: 1; }
+    .metrics-grid { display: grid; grid-template-columns: repeat(4, minmax(130px, 1fr)); gap: 11px; }
+    .metric-card { min-height: 105px; padding: 14px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
+    .metric-label { color: var(--muted); font-size: 10px; }
+    .metric-value { margin-top: 11px; font-size: 23px; font-weight: 650; letter-spacing: -.03em; }
+    .metric-unit { margin-left: 4px; color: var(--muted); font-size: 11px; font-weight: 450; }
+    .metric-foot { margin-top: 7px; color: var(--subtle); font-size: 9px; }
+    .mini-chart { height: 20px; display: flex; align-items: end; gap: 3px; margin-top: 7px; }
+    .mini-chart i { flex: 1; border-radius: 2px 2px 0 0; background: #477cc0; opacity: .72; }
+    .panel { margin-top: 18px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
+    .panel-heading { display: flex; align-items: center; justify-content: space-between; padding: 12px 14px; border-bottom: 1px solid var(--border); }
+    .panel-heading strong { font-size: 11px; font-weight: 600; }
+    .panel-heading span { color: var(--muted); font-size: 10px; }
+    .monitor-grid { display: grid; grid-template-columns: minmax(270px, .9fr) minmax(330px, 1.1fr); gap: 15px; }
+    .monitor-grid .panel { margin-top: 0; }
+    .simple-table { width: 100%; border-collapse: collapse; }
+    .simple-table td, .simple-table th { padding: 10px 13px; border-bottom: 1px solid #252a32; text-align: left; font-size: 10px; }
+    .simple-table th { color: var(--subtle); font-weight: 550; }
+    .simple-table td { color: #cbd1db; }
+    .simple-table tr:last-child td { border-bottom: 0; }
+    .progress { height: 5px; overflow: hidden; border-radius: 5px; background: #2b3039; }
+    .progress i { display: block; height: 100%; border-radius: inherit; background: var(--accent-strong); }
+    .sync-layout { display: grid; grid-template-columns: minmax(440px, 1.45fr) minmax(290px, .75fr); gap: 15px; align-items: start; }
+    .sync-card { border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
+    .sync-card-head { display: flex; align-items: center; justify-content: space-between; padding: 14px 15px; border-bottom: 1px solid var(--border); }
+    .sync-card-head strong { font-size: 12px; }
+    .step-indicator { display: flex; align-items: center; gap: 7px; color: var(--muted); font-size: 10px; }
+    .step-num { width: 19px; height: 19px; display: grid; place-items: center; border-radius: 50%; color: #08111b; background: var(--accent); font-size: 10px; font-weight: 700; }
+    .sync-form { padding: 15px; }
+    .roots { display: grid; grid-template-columns: 1fr 28px 1fr; align-items: center; gap: 9px; }
+    .root-box { min-width: 0; padding: 11px; border: 1px solid var(--border); border-radius: 7px; background: #13161b; }
+    .root-type { display: flex; align-items: center; gap: 6px; margin-bottom: 7px; color: var(--muted); font-size: 9px; }
+    .root-path { overflow: hidden; color: #d4dbe5; font: 10px ui-monospace, monospace; text-overflow: ellipsis; white-space: nowrap; }
+    .root-note { margin-top: 7px; color: var(--subtle); font-size: 9px; }
+    .direction-row { display: flex; align-items: center; gap: 9px; margin: 15px 0 11px; }
+    .direction-row label { color: var(--muted); font-size: 10px; }
+    .direction-select { height: 30px; min-width: 205px; padding: 0 8px; border: 1px solid var(--border); border-radius: 6px; color: var(--text); background: #171a20; font-size: 10px; }
+    .safety-note { display: flex; gap: 9px; padding: 10px 11px; border: 1px solid #54462b; border-radius: 7px; color: #e6cb91; background: #282319; font-size: 10px; line-height: 1.55; }
+    .safety-note .note-icon { flex: 0 0 auto; }
+    .sync-actions { display: flex; align-items: center; gap: 8px; margin-top: 14px; }
+    .sync-actions .action-hint { margin-left: auto; color: var(--subtle); font-size: 9px; }
+    .dryrun-result { display: none; margin-top: 14px; border: 1px solid #2b4938; border-radius: 7px; background: #17221b; }
+    .dryrun-result.visible { display: block; }
+    .result-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 10px; padding: 10px 12px; border-bottom: 1px solid #2b4938; color: #b4e5c6; font-size: 10px; }
+    .result-tools { display: flex; align-items: center; gap: 10px; margin-left: auto; }
+    .select-all { display: inline-flex; align-items: center; gap: 5px; color: #b4e5c6; font-size: 10px; cursor: pointer; }
+    .result-body { padding: 8px 12px; }
+    .change-row { display: flex; align-items: center; gap: 8px; min-height: 31px; color: #d2d8df; font-size: 10px; }
+    .change-row.selectable { margin: 0 -6px; padding: 0 6px; border-radius: 5px; cursor: pointer; }
+    .change-row.selectable:hover { background: #1e2d24; }
+    .change-select, .select-all input { width: 13px; height: 13px; flex: 0 0 auto; margin: 0; accent-color: var(--accent-strong); cursor: pointer; }
+    .change-type { width: 43px; flex: 0 0 auto; color: var(--green); font-size: 9px; }
+    .change-type.conflict { color: var(--amber); }
+    .change-path { flex: 1; min-width: 0; overflow: hidden; font-family: ui-monospace, monospace; text-overflow: ellipsis; white-space: nowrap; }
+    .change-size { color: var(--muted); white-space: nowrap; }
+    .link-button { flex: 0 0 auto; padding: 2px 0; border: 0; color: var(--accent); background: transparent; font-size: 10px; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
+    .link-button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 3px; }
+    .conflict-detail { margin: 4px 0 4px 51px; padding: 8px 10px; border: 1px dashed #4a4530; border-radius: 6px; color: #c9c2aa; background: #1c1c16; font-size: 10px; line-height: 1.65; }
+    .conflict-detail[hidden] { display: none; }
+    .conflict-detail div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 10px; }
+    .conflict-detail div span:last-child { color: var(--muted); }
+    .conflict-detail p { margin: 6px 0 0; color: var(--muted); }
+    .side-card { padding: 14px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
+    .side-card + .side-card { margin-top: 12px; }
+    .side-title { display: flex; align-items: center; justify-content: space-between; font-size: 11px; font-weight: 600; }
+    .side-title small { color: var(--muted); font-size: 9px; font-weight: 400; }
+    .grant-status { display: flex; align-items: center; gap: 8px; margin: 14px 0 11px; color: #bce7cb; font-size: 10px; }
+    .grant-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--green); }
+    .detail-list { display: grid; grid-template-columns: 1fr auto; gap: 9px; color: var(--muted); font-size: 9px; }
+    .detail-list strong { color: #cbd2dc; font-weight: 500; text-align: right; }
+    .side-divider { height: 1px; margin: 13px 0; background: var(--border); }
+    .limitation { color: #b9c0ca; font-size: 10px; line-height: 1.65; }
+    .limitation strong { display: block; margin-bottom: 4px; color: #e4c477; font-weight: 600; }
+    .status-flow { display: flex; align-items: center; gap: 5px; margin-top: 12px; color: var(--subtle); font-size: 8px; }
+    .status-flow b { padding: 4px 6px; border: 1px solid var(--border); border-radius: 5px; color: #c2c9d3; background: #1d2128; font-weight: 500; }
+    .status-flow b.current { border-color: #345b44; color: #a4dfb8; background: #19251e; }
+    .confirm-backdrop { position: fixed; z-index: 30; inset: 0; display: flex; align-items: center; justify-content: center; padding: 16px; background: #05070ad9; backdrop-filter: blur(2px); }
+    .confirm-backdrop[hidden] { display: none; }
+    .confirm-dialog { width: min(440px, 100%); padding: 18px; border: 1px solid #3a4350; border-radius: 12px; background: var(--surface); box-shadow: 0 20px 60px #000a; }
+    .confirm-dialog h2 { margin: 0 0 8px; font-size: 15px; font-weight: 650; }
+    .confirm-dialog p { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.65; }
+    .confirm-dialog .confirm-note { margin-top: 6px; color: var(--subtle); font-size: 11px; }
+    .confirm-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+    .confirm-dialog .button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    .toast { position: fixed; right: 22px; bottom: 20px; z-index: 20; display: none; max-width: 330px; padding: 11px 14px; border: 1px solid #3c4655; border-radius: 8px; color: #e1e6ed; background: #252b34; box-shadow: 0 8px 28px #0007; font-size: 11px; }
+    .toast.show { display: block; animation: fade-in .18s ease-out; }
+    .prototype-tag { position: fixed; right: 13px; bottom: 9px; z-index: 2; padding: 3px 7px; border: 1px solid #383e48; border-radius: 5px; color: #7f8997; background: #14171ccc; font-size: 8px; pointer-events: none; }
+    @keyframes fade-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
+    @media (min-width: 1280px) {
+      .workspace-body.dock-expanded .dock-position-btn { display: inline-flex; }
+    }
+    @media (max-width: 920px) {
+      .files-view { grid-template-columns: minmax(0, 1fr); overflow: auto; }
+      .files-main { border-right: 0; }
+      .preview-pane { min-height: 420px; border-top: 1px solid var(--border); }
+      .metrics-grid { grid-template-columns: repeat(2, minmax(130px, 1fr)); }
+      .sync-layout { grid-template-columns: 1fr; }
+      .monitor-grid { grid-template-columns: 1fr; }
+      .workspace-body.dock-expanded:not(.dock-side) .monitor-dock { height: var(--dock-top-h, clamp(210px, 38vh, 330px)); }
+      .workspace-body.dock-expanded:not(.dock-side) .dock-detail { grid-template-columns: 1fr 1fr; }
+    }
+    @media (max-width: 560px) {
+      .titlebar { gap: 9px; padding: 0 10px; }
+      .window-tabs { display: none; }
+      .connection-bar { padding: 0 12px; }
+      .workspace .rail { width: 42px; flex-basis: 42px; }
+      .page-heading { align-items: flex-start; flex-direction: column; padding: 14px 13px; }
+      .heading-actions { width: 100%; }
+      .tabs-row { padding: 0 13px; gap: 8px; }
+      .feature-tabs { gap: 16px; }
+      .monitor-entry { gap: 5px; min-height: 28px; padding: 0 8px; }
+      .monitor-entry-state { display: none; }
+      .dock-head { min-height: 34px; gap: 6px; padding: 4px 10px; }
+      .dock-title { flex: 0 1 auto; overflow: hidden; gap: 0; }
+      .dock-title span, .dock-updated, .dock-wide-only { display: none; }
+      .dock-compact-only { display: inline; }
+      .dock-btn { min-height: 26px; padding: 0 7px; }
+      .dock-btn.icon { width: 26px; }
+      .dock-metrics { justify-content: space-between; padding: 0 10px 5px; overflow: visible; }
+      .dock-metric { gap: 3px; margin: 0; padding: 0; border: 0; }
+      .dock-metric-value { font-size: 12px; }
+      .dock-metric-unit { font-size: 9px; }
+      .dock-metrics-note { display: none; }
+      .workspace-body.dock-expanded:not(.dock-side) .monitor-dock { height: var(--dock-top-h, min(40dvh, 330px)); }
+      .workspace-body.dock-expanded:not(.dock-side) .dock-detail { grid-template-columns: 1fr; padding: 2px 10px 14px; }
+      .app-shell.has-dock-expanded .heading-description, .app-shell.has-dock-expanded .heading-actions { display: none; }
+      .app-shell.has-dock-expanded .page-heading { min-height: 0; gap: 0; padding-bottom: 8px; }
+      .section-heading { flex-wrap: wrap; gap: 6px 8px; }
+      .section-heading > span:not(.status-pill):not(.toolbar-spacer) { order: 6; flex: 1 0 100%; }
+      .section-heading .toolbar-spacer { min-width: 0; }
+      .dock-expanded:not(.dock-side) .dock-resize { height: 15px; }
+      .dock-expanded:not(.dock-side) .dock-resize::after { bottom: 4px; }
+      .editor-monitor-strip { gap: 8px; padding: 0 12px; }
+      .editor-monitor-strip .ems-title, .editor-monitor-strip .ems-updated { display: none; }
+      .monitor-focus-bar { padding: 7px 9px; }
+      .files-view { display: block; }
+      .files-main { min-height: 440px; }
+      .pathbar { padding: 0 10px; }
+      .list-toolbar { padding: 0 9px; }
+      .file-table th:nth-child(3), .file-table td:nth-child(3), .file-table th:nth-child(4), .file-table td:nth-child(4) { display: none; }
+      .monitor-view, .sync-view { padding: 16px 11px; }
+      .metrics-grid { gap: 8px; }
+      .roots { grid-template-columns: 1fr; }
+      .roots .root-arrow { transform: rotate(90deg); text-align: center; }
+      .sync-actions { flex-wrap: wrap; }
+      .sync-actions .action-hint { width: 100%; margin: 1px 0 0; }
+      .editor-screen-head {
+        display: grid;
+        grid-template-columns: auto minmax(0, 1fr);
+        grid-template-areas: "back path" "actions actions";
+        gap: 9px 10px;
+        min-height: 0;
+        padding: 10px 12px;
+      }
+      #close-editor { grid-area: back; }
+      .editor-path { grid-area: path; min-width: 0; }
+      .editor-head-status { display: none; }
+      .editor-head-actions { grid-area: actions; width: 100%; gap: 8px; }
+      .editor-head-actions .button { flex: 1 1 0; min-height: 36px; padding: 0 8px; }
+      .editor-main { width: calc(100% - 20px); margin: 10px auto; }
+      .editor-screen-foot { padding: 8px 12px; }
+      .confirm-actions { flex-direction: column-reverse; }
+      .confirm-actions .button { width: 100%; min-height: 38px; }
+    }
+  </style>
+</head>
+<body>
+  <div class="app-shell">
+    <header class="titlebar">
+      <div class="brand"><span class="brand-mark">T</span><span>Tabby</span></div>
+      <span class="title-sep"></span>
+      <nav class="window-tabs" aria-label="终端标签">
+        <button class="window-tab">本地终端</button>
+        <button class="window-tab active">ops@prod-edge-01</button>
+        <button class="window-tab">+ 新建标签</button>
+      </nav>
+      <span class="title-spacer"></span>
+      <div class="window-actions" aria-hidden="true"><i class="window-dot"></i><i class="window-dot"></i><i class="window-dot"></i></div>
+    </header>
+
+    <div class="connection-bar">
+      <div class="connection-icon" aria-hidden="true">⌁</div>
+      <div><div class="connection-title">prod-edge-01</div><div class="connection-subtitle">ops@10.24.8.16 · SSH · 会话代次 18</div></div>
+      <span class="connection-spacer"></span>
+      <span class="status-pill"><i class="status-dot"></i>已连接</span>
+      <button class="icon-button" aria-label="更多会话操作" data-toast="会话操作菜单为原型占位">⋯</button>
+    </div>
+
+    <div class="workspace">
+      <aside class="rail" aria-label="侧边栏">
+        <button class="rail-button" aria-label="终端" data-toast="终端视图保持在当前 SSH 会话中">▤</button>
+        <button class="rail-button active" aria-label="SFTP 工作区">⇄</button>
+        <button class="rail-button" aria-label="连接管理" data-toast="连接管理为原型占位">⌘</button>
+        <span class="rail-bottom"></span>
+        <button class="rail-button" aria-label="设置" data-toast="设置为原型占位">⚙</button>
+      </aside>
+
+      <main class="main">
+        <div class="page-heading">
+          <div class="heading-copy">
+            <h1>SFTP 工作区</h1>
+            <div class="heading-description">浏览远端文件、查看运行状态，并在安全边界内检查同步变更</div>
+          </div>
+          <div class="heading-actions">
+            <button class="button" data-toast="已发起目录刷新 · 原型演示">↻ <span>刷新</span></button>
+            <button class="button" data-toast="本地目录授权流程为原型占位">▣ <span>选择本地目录</span></button>
+          </div>
+        </div>
+        <div class="tabs-row">
+          <div class="feature-tabs" role="tablist" aria-label="工作区视图">
+            <button class="feature-tab active" role="tab" id="tab-files" data-view="files" aria-selected="true" aria-controls="view-files"><span>▤</span>文件</button>
+            <button class="feature-tab" role="tab" id="tab-sync" data-view="sync" aria-selected="false" aria-controls="view-sync" tabindex="-1"><span>⇄</span>同步 <span class="tab-count">预览</span></button>
+          </div>
+          <span class="toolbar-spacer"></span>
+          <button class="monitor-entry" type="button" id="monitor-entry" aria-expanded="true" aria-controls="monitor-dock" aria-label="主机监控：已停靠摘要带，点击收起">
+            <span class="monitor-entry-dot" aria-hidden="true"></span>
+            <span>主机监控</span>
+            <span class="monitor-entry-state" id="monitor-entry-state">已停靠</span>
+          </button>
+        </div>
+
+        <div class="workspace-body" id="workspace-body">
+          <section class="monitor-dock" id="monitor-dock" aria-label="主机监控停靠区">
+            <div class="dock-head">
+              <div class="dock-title"><strong>主机监控</strong><span>prod-edge-01 · SSH 会话</span></div>
+              <span class="status-pill dock-status"><i class="status-dot"></i>正常</span>
+              <span class="dock-updated" data-monitor-updated>更新于 --:--:--</span>
+              <div class="dock-actions">
+                <button class="dock-btn dock-position-btn" type="button" id="dock-position">停靠右侧</button>
+                <button class="dock-btn focus-btn" type="button" id="dock-focus"><span class="dock-wide-only">专注查看</span><span class="dock-compact-only">专注</span></button>
+                <button class="dock-btn" type="button" id="dock-expand" aria-expanded="false" aria-label="展开监控详情"><span id="dock-expand-label">展开</span><span class="dock-wide-only">详情</span></button>
+                <button class="dock-btn icon" type="button" id="dock-close" aria-label="收起监控停靠区">×</button>
+              </div>
+            </div>
+            <div class="dock-metrics" aria-label="核心指标">
+              <span class="dock-metric"><span class="dock-metric-label">CPU</span><span class="dock-metric-value" data-monitor-value="cpu">23<span class="dock-metric-unit">%</span></span></span>
+              <span class="dock-metric"><span class="dock-metric-label">内存</span><span class="dock-metric-value" data-monitor-value="mem">32.5<span class="dock-metric-unit">%</span></span></span>
+              <span class="dock-metric"><span class="dock-metric-label">磁盘</span><span class="dock-metric-value" data-monitor-value="disk">61<span class="dock-metric-unit">%</span></span></span>
+              <span class="dock-metric"><span class="dock-metric-label">延迟</span><span class="dock-metric-value" data-monitor-value="latency">24<span class="dock-metric-unit">ms</span></span></span>
+              <span class="dock-metrics-note">数据来自当前 SSH 会话</span>
+            </div>
+            <div class="dock-detail" id="dock-detail">
+              <div class="dock-detail-card">
+                <div class="dock-detail-head"><strong>CPU 趋势</strong><span>采样窗口 60 秒</span></div>
+                <div class="dock-spark" aria-hidden="true"><i style="height:25%"></i><i style="height:38%"></i><i style="height:32%"></i><i style="height:48%"></i><i style="height:34%"></i><i style="height:57%"></i><i style="height:43%"></i><i style="height:39%"></i><i style="height:50%"></i><i style="height:33%"></i></div>
+                <div class="dock-detail-foot">当前 23% · 峰值 57%</div>
+              </div>
+              <div class="dock-detail-card">
+                <div class="dock-detail-head"><strong>资源使用</strong><span>当前</span></div>
+                <div class="dock-bar-row"><span>内存</span><div class="dock-bar"><i style="width:32.5%"></i></div><b>32.5%</b></div>
+                <div class="dock-bar-row"><span>根分区</span><div class="dock-bar"><i class="warn" style="width:61%"></i></div><b>61%</b></div>
+                <div class="dock-bar-row"><span>丢包</span><div class="dock-bar"><i style="width:2%;background:var(--green)"></i></div><b>0%</b></div>
+              </div>
+              <div class="dock-detail-card">
+                <div class="dock-detail-head"><strong>网络诊断</strong><span>gateway.internal</span></div>
+                <div class="dock-kv"><span>Ping</span><b>24 ms</b></div>
+                <div class="dock-kv"><span>丢包</span><b>0 / 10</b></div>
+                <div class="dock-kv"><span>Traceroute</span><b>8 跳 · 42 ms</b></div>
+              </div>
+            </div>
+            <div class="dock-resize" id="dock-resize" role="separator" tabindex="0" aria-label="调整监控停靠区大小" aria-orientation="horizontal" aria-valuemin="150" aria-valuemax="420" aria-valuenow="176"></div>
+          </section>
+          <div class="workspace-views" id="workspace-views">
+        <section class="content active" id="view-files" role="tabpanel" aria-labelledby="tab-files">
+          <div class="files-view">
+            <div class="files-main">
+              <div class="pathbar"><button class="icon-button" id="go-parent" aria-label="返回上一级">↑</button><div class="breadcrumbs" id="breadcrumbs"></div><span class="toolbar-spacer"></span><span class="status-pill"><i class="status-dot"></i>远端读取 · 本地可编辑</span></div>
+              <div class="list-toolbar">
+                <input class="search" type="search" placeholder="筛选当前目录…" aria-label="筛选文件" id="file-search">
+                <span class="toolbar-spacer"></span>
+                <span class="select-label">按名称排序</span>
+                <button class="icon-button" aria-label="列表显示" data-toast="当前为列表视图">☷</button>
+              </div>
+              <div class="table-wrap">
+                <table class="file-table" aria-label="远端文件列表">
+                  <thead><tr><th style="width:48%">名称</th><th>修改时间</th><th>大小</th><th>权限</th></tr></thead>
+                  <tbody id="file-rows"></tbody>
+                </table>
+              </div>
+              <div class="file-footer"><span id="item-count">0 个项目</span><span id="directory-label">远端目录 · /srv/tabby/releases</span></div>
+            </div>
+
+            <aside class="preview-pane" aria-label="只读文件预览">
+              <div class="preview-head"><span class="file-icon">◇</span><span class="preview-title" id="preview-name">deploy.yaml</span><span class="preview-label">只读预览</span></div>
+              <div class="preview-meta">
+                <div><div class="meta-label">文件大小</div><div class="meta-value" id="preview-size">4.8 KB</div></div>
+                <div><div class="meta-label">最近修改</div><div class="meta-value" id="preview-time">今天 09:41</div></div>
+                <div><div class="meta-label">文件类型</div><div class="meta-value" id="preview-type">YAML · UTF-8</div></div>
+                <div><div class="meta-label">读取上限</div><div class="meta-value">1 MB</div></div>
+              </div>
+              <pre class="preview-code" id="preview-code"># deployment target
+service: tabby-edge
+replicas: 3
+healthcheck:
+  path: /healthz
+  interval: 15s
+image: registry.example/tabby:stable
+restart: on-failure</pre>
+              <div class="preview-bottom">
+                <div class="follow-row"><span>跟随远端更新 <span style="color:var(--subtle)">· 每 5 秒检查</span></span><button class="switch on" id="follow-switch" aria-label="切换跟随更新" aria-pressed="true"></button></div>
+                <div class="preview-hint">双击文件列表中的文件，可在独立编辑器中打开。</div>
+              </div>
+            </aside>
+          </div>
+        </section>
+
+        <section class="content" id="view-monitor" aria-label="主机监控">
+          <div class="monitor-view">
+            <div class="monitor-focus-bar" id="monitor-focus-bar" hidden>
+              <strong>专注查看 · 主机监控</strong>
+              <span>prod-edge-01 · 会话代次 18</span>
+              <span class="toolbar-spacer"></span>
+              <button class="button" type="button" id="monitor-back">← 返回工作区</button>
+            </div>
+            <div class="section-heading"><h2>主机概览</h2><span>数据来自当前 SSH 会话</span><span class="toolbar-spacer"></span><span class="status-pill"><i class="status-dot"></i>采样中</span><button class="button" id="monitor-refresh">↻ 刷新采样</button></div>
+            <div class="metrics-grid">
+              <article class="metric-card"><div class="metric-label">CPU 使用率</div><div class="metric-value">23<span class="metric-unit">%</span></div><div class="mini-chart" aria-hidden="true"><i style="height:25%"></i><i style="height:38%"></i><i style="height:32%"></i><i style="height:48%"></i><i style="height:34%"></i><i style="height:57%"></i><i style="height:43%"></i><i style="height:39%"></i><i style="height:50%"></i><i style="height:33%"></i></div></article>
+              <article class="metric-card"><div class="metric-label">内存</div><div class="metric-value">5.2<span class="metric-unit">/ 16 GB</span></div><div class="metric-foot">32.5% 已使用</div></article>
+              <article class="metric-card"><div class="metric-label">磁盘读 / 写</div><div class="metric-value">18<span class="metric-unit">MB/s</span></div><div class="metric-foot">读 14.2 · 写 3.8 MB/s</div></article>
+              <article class="metric-card"><div class="metric-label">网络延迟</div><div class="metric-value">24<span class="metric-unit">ms</span></div><div class="metric-foot">丢包率 0% · 最近探测</div></article>
+            </div>
+            <div class="monitor-grid" style="margin-top:16px">
+              <article class="panel"><div class="panel-heading"><strong>资源使用</strong><span>采样窗口 60 秒</span></div><table class="simple-table"><tbody><tr><td>CPU</td><td style="width:55%"><div class="progress"><i style="width:23%"></i></div></td><td>23%</td></tr><tr><td>内存</td><td><div class="progress"><i style="width:32%"></i></div></td><td>32.5%</td></tr><tr><td>根分区</td><td><div class="progress"><i style="width:61%;background:#d4a54e"></i></div></td><td>61%</td></tr><tr><td>网络丢包</td><td><div class="progress"><i style="width:2%;background:var(--green)"></i></div></td><td>0%</td></tr></tbody></table></article>
+              <article class="panel"><div class="panel-heading"><strong>网络诊断</strong><span>目标 · gateway.internal</span></div><table class="simple-table"><thead><tr><th>探测</th><th>结果</th><th>状态</th></tr></thead><tbody><tr><td>Ping</td><td>24 ms · 10 次</td><td style="color:var(--green)">正常</td></tr><tr><td>丢包</td><td>0 / 10</td><td style="color:var(--green)">正常</td></tr><tr><td>Traceroute</td><td>8 跳 · 42 ms</td><td style="color:var(--green)">完成</td></tr></tbody></table></article>
+            </div>
+            <div class="panel"><div class="panel-heading"><strong>诊断操作</strong><span>目标地址会在执行前校验 · 输出有长度上限</span></div><div style="display:flex;gap:8px;align-items:center;padding:12px 14px"><input class="search" style="width:240px" value="gateway.internal" aria-label="诊断目标"><button class="button" data-toast="Ping 已排队 · 原型演示">Ping</button><button class="button" data-toast="Traceroute 已排队 · 原型演示">Traceroute</button><span class="toolbar-spacer"></span><span style="color:var(--muted);font-size:9px">取消与超时状态会显示在此区域</span></div></div>
+          </div>
+        </section>
+
+        <section class="content" id="view-sync" role="tabpanel" aria-labelledby="tab-sync">
+          <div class="sync-view">
+            <div class="section-heading"><h2>受保护同步</h2><span>先检查变更，再决定后续操作</span><span class="toolbar-spacer"></span><span class="status-pill"><i class="status-dot"></i><span id="sync-status">等待 dry-run</span></span></div>
+            <div class="sync-layout">
+              <section class="sync-card">
+                <div class="sync-card-head"><strong>同步计划</strong><div class="step-indicator"><span class="step-num">1</span>扫描与检查</div></div>
+                <div class="sync-form">
+                  <div class="roots">
+                    <div class="root-box"><div class="root-type"><span style="color:var(--accent)">▣</span>本地目录 · 已授权</div><div class="root-path">~/Projects/tabby/releases</div><div class="root-note">授权绑定当前标签与会话代次</div></div>
+                    <div class="root-arrow" style="color:var(--subtle);text-align:center">⇄</div>
+                    <div class="root-box"><div class="root-type"><span style="color:var(--purple)">⌁</span>远端目录</div><div class="root-path">/srv/tabby/releases</div><div class="root-note">prod-edge-01 · SSH 会话</div></div>
+                  </div>
+                  <div class="direction-row"><label for="direction">同步方向</label><select class="direction-select" id="direction"><option>本地新增 → 远端（仅新增）</option><option>远端 → 本地（只读检查）</option><option>双向（当前不可执行）</option></select></div>
+                  <div class="safety-note"><span class="note-icon">⚠</span><span><strong>安全边界</strong>　不会自动删除或覆盖已有文件。当前连接没有经过验证的远端安全创建能力，dry-run 可用于检查差异，真实远端写入保持禁用。</span></div>
+                  <div class="sync-actions"><button class="button primary" id="dry-run">▶ 运行 dry-run</button><button class="button" id="pause-sync" disabled>Ⅱ 暂停</button><button class="button danger" id="revoke-grant">撤销本地授权</button><span class="action-hint">dry-run 只读取目录与文件元数据</span></div>
+                  <div class="dryrun-result" id="dryrun-result">
+                    <div class="result-head">
+                      <span id="result-summary">检查完成 · 3 项需要关注</span>
+                      <span class="result-tools"><label class="select-all"><input type="checkbox" id="select-all-additions">全选新增</label><span>耗时 0.8 秒</span></span>
+                    </div>
+                    <div class="result-body">
+                      <label class="change-row selectable"><input class="change-select" type="checkbox" value="release-notes-2.4.1.txt"><span class="change-type">新增</span><span class="change-path" title="release-notes-2.4.1.txt">release-notes-2.4.1.txt</span><span class="change-size">2.1 KB</span></label>
+                      <label class="change-row selectable"><input class="change-select" type="checkbox" value="checksums.sha256"><span class="change-type">新增</span><span class="change-path" title="checksums.sha256">checksums.sha256</span><span class="change-size">96 B</span></label>
+                      <div class="change-row conflict-row"><span class="change-type conflict">冲突</span><span class="change-path">deploy.yaml</span><span class="change-size">两侧均已修改</span><button class="link-button" type="button" id="conflict-toggle" aria-expanded="false" aria-controls="conflict-detail">查看详情</button></div>
+                      <div class="conflict-detail" id="conflict-detail" hidden>
+                        <div><span>本地目录 · 今天 09:46 检测到修改</span><span>需人工合并</span></div>
+                        <div><span>远端目录 · 今天 09:41 检测到修改</span><span>不会自动覆盖</span></div>
+                        <p>两侧均已修改，需先在本地合并并重新运行 dry-run；本原型不执行自动合并或写入。</p>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </section>
+              <aside>
+                <section class="side-card">
+                  <div class="side-title">授权与会话 <small>运行时状态</small></div>
+                  <div class="grant-status" id="grant-state"><i class="grant-dot"></i><span>本地目录授权有效</span></div>
+                  <div class="detail-list"><span>授权范围</span><strong>~/Projects/tabby/releases</strong><span>绑定标签</span><strong>ops@prod-edge-01</strong><span>会话代次</span><strong>18</strong><span>基线</span><strong id="baseline-state">尚未建立</strong></div>
+                  <div class="side-divider"></div>
+                  <div class="limitation"><strong>当前能力限制</strong>本原型展示同步检查与审批入口。生产适配器尚未提供可验证的 no-follow、lstat 和独占创建能力，因此写入审批按钮保持禁用；启用前需要升级连接并通过能力探测。</div>
+                  <button class="button" style="width:100%;margin-top:12px" id="approve-additions" disabled>✓ 批准所选新增文件<span id="approve-count"></span></button>
+                  <div style="margin-top:7px;color:var(--muted);font-size:10px;line-height:1.55" id="approve-hint" aria-live="polite">需先完成 dry-run；审批还要求连接具备安全的远端新增能力</div>
+                </section>
+                <section class="side-card">
+                  <div class="side-title">状态流程</div>
+                  <div class="status-flow"><b class="current" id="state-idle">待检查</b><span>›</span><b id="state-scan">扫描</b><span>›</span><b id="state-review">待审查</b><span>›</span><b id="state-done">完成</b></div>
+                  <div class="side-divider"></div>
+                  <div class="limitation">扫描超限、连接变化、冲突或授权撤销时会清除当前审批。恢复后需要重新扫描。</div>
+                </section>
+              </aside>
+            </div>
+          </div>
+        </section>
+          </div>
+        </div>
+      </main>
+    </div>
+  </div>
+  <section class="editor-screen" id="editor-screen" aria-label="文件编辑器" hidden>
+    <header class="editor-screen-head">
+      <button class="button" id="close-editor">← 返回文件列表</button>
+      <div class="editor-path"><strong id="editor-file-name">deploy.yaml</strong><span id="editor-file-path">/srv/tabby/releases/deploy.yaml</span></div>
+      <span class="status-pill editor-head-status"><i class="status-dot"></i>远端文件 · 本地编辑会话</span>
+      <div class="editor-head-actions">
+        <button class="button" id="editor-save-draft">保存草稿</button>
+        <button class="button primary" id="editor-simulate-save">模拟保存到远端</button>
+      </div>
+    </header>
+    <div class="editor-monitor-strip" id="editor-monitor-strip" aria-label="主机监控摘要" hidden>
+      <span class="ems-title">主机监控</span>
+      <span class="ems-status"><i class="status-dot"></i>正常</span>
+      <span>CPU <b data-monitor-value="cpu">23%</b></span>
+      <span>内存 <b data-monitor-value="mem">32.5%</b></span>
+      <span>延迟 <b data-monitor-value="latency">24 ms</b></span>
+      <span class="ems-updated" data-monitor-updated></span>
+    </div>
+    <main class="editor-main">
+      <div class="editor-toolbar"><strong id="editor-language">YAML</strong><span>·</span><span>UTF-8</span><span class="toolbar-spacer"></span><span id="editor-save-state">远端快照</span><span class="editor-dirty" id="editor-dirty"></span></div>
+      <div class="editor-canvas"><div class="editor-gutter" id="editor-gutter">1</div><textarea class="code-editor" id="code-editor" spellcheck="false" aria-label="编辑文件内容"></textarea></div>
+      <div class="editor-screen-foot"><span>本次会话草稿 · 刷新页面后不保留</span><span>远端保存为原型演示，不会发送写入请求</span></div>
+    </main>
+  </section>
+  <div class="confirm-backdrop" id="discard-dialog" hidden>
+    <div class="confirm-dialog" role="dialog" aria-modal="true" aria-labelledby="discard-title" aria-describedby="discard-desc">
+      <h2 id="discard-title">有未保存修改</h2>
+      <p id="discard-desc">“<span id="discard-file">deploy.yaml</span>”的修改尚未保存。可以先保存为会话草稿并返回，或放弃这些修改。</p>
+      <p class="confirm-note">会话草稿仅在当前页面有效，刷新页面后不会保留。</p>
+      <div class="confirm-actions">
+        <button class="button" type="button" id="discard-cancel">继续编辑</button>
+        <button class="button danger" type="button" id="discard-confirm">放弃修改</button>
+        <button class="button primary" type="button" id="discard-save">保存草稿并返回</button>
+      </div>
+    </div>
+  </div>
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  <div class="prototype-tag">交互原型 · 静态演示数据</div>
+  <script>
+    const appShell = document.querySelector('.app-shell')
+    const tabs = [...document.querySelectorAll('.feature-tab')]
+    const views = [...document.querySelectorAll('.content')]
+    const toast = document.getElementById('toast')
+    let toastTimer
+    function showToast (message) {
+      toast.textContent = message
+      toast.classList.add('show')
+      clearTimeout(toastTimer)
+      toastTimer = setTimeout(() => toast.classList.remove('show'), 3200)
+    }
+
+    const DOCK_STORAGE_KEY = 'tabby-sftp-monitor-dock-v1'
+    const dockEls = {
+      body: document.getElementById('workspace-body'),
+      dock: document.getElementById('monitor-dock'),
+      entry: document.getElementById('monitor-entry'),
+      entryState: document.getElementById('monitor-entry-state'),
+      expand: document.getElementById('dock-expand'),
+      expandLabel: document.getElementById('dock-expand-label'),
+      position: document.getElementById('dock-position'),
+      focus: document.getElementById('dock-focus'),
+      close: document.getElementById('dock-close'),
+      back: document.getElementById('monitor-back'),
+      focusBar: document.getElementById('monitor-focus-bar'),
+      resize: document.getElementById('dock-resize'),
+      editorStrip: document.getElementById('editor-monitor-strip')
+    }
+    let activeView = 'files'
+    function clampValue (value, min, max) { return Math.min(max, Math.max(min, value)) }
+    function loadDockState () {
+      const defaults = { open: true, expanded: false, position: 'top', sideWidth: 304, focus: false }
+      try {
+        const saved = JSON.parse(localStorage.getItem(DOCK_STORAGE_KEY) || 'null')
+        if (!saved || typeof saved !== 'object') return defaults
+        return {
+          open: saved.open !== false,
+          expanded: saved.expanded === true,
+          position: saved.position === 'side' ? 'side' : 'top',
+          sideWidth: clampValue(Number(saved.sideWidth) || 304, 260, 360),
+          focus: false
+        }
+      } catch (error) { return defaults }
+    }
+    const dockState = loadDockState()
+    function saveDockState () {
+      try {
+        localStorage.setItem(DOCK_STORAGE_KEY, JSON.stringify({
+          open: dockState.open,
+          expanded: dockState.expanded,
+          position: dockState.position,
+          sideWidth: dockState.sideWidth
+        }))
+      } catch (error) {}
+    }
+    function effectiveSide () {
+      return dockState.open && !dockState.focus && dockState.expanded && dockState.position === 'side' && window.matchMedia('(min-width: 1280px)').matches
+    }
+    function getTopHeightBounds () {
+      return { min: 150, max: Math.max(170, Math.min(420, Math.round(window.innerHeight * 0.56))) }
+    }
+    function syncViewClasses () {
+      const focus = dockState.focus
+      views.forEach(view => {
+        view.classList.toggle('active', view.id === (focus ? 'view-monitor' : `view-${activeView}`))
+      })
+      tabs.forEach(tab => {
+        const selected = !focus && tab.dataset.view === activeView
+        tab.classList.toggle('active', selected)
+        tab.setAttribute('aria-selected', String(selected))
+        tab.tabIndex = tab.dataset.view === activeView ? 0 : -1
+      })
+      dockEls.focusBar.hidden = !focus
+      appShell.classList.toggle('monitor-focus', focus)
+    }
+    function updateDockEntry () {
+      const focus = dockState.focus
+      const dockVisible = dockState.open && !focus
+      dockEls.entry.setAttribute('aria-expanded', String(dockVisible))
+      dockEls.entry.classList.toggle('focus-active', focus)
+      let stateText = '已收起'
+      let actionText = '打开停靠区'
+      if (focus) { stateText = '专注中'; actionText = '返回工作区' }
+      else if (dockState.open) {
+        stateText = effectiveSide() ? '右侧停靠' : dockState.expanded ? '已展开' : '已停靠'
+        actionText = '收起停靠区'
+      }
+      dockEls.entryState.textContent = stateText
+      dockEls.entry.setAttribute('aria-label', `主机监控：${stateText}，点击${actionText}`)
+    }
+    function updateDockResizeAria () {
+      if (dockEls.dock.hidden || !dockState.expanded) return
+      if (effectiveSide()) {
+        dockEls.resize.setAttribute('aria-orientation', 'vertical')
+        dockEls.resize.setAttribute('aria-valuemin', '260')
+        dockEls.resize.setAttribute('aria-valuemax', '360')
+        dockEls.resize.setAttribute('aria-valuenow', String(dockState.sideWidth))
+      } else {
+        const bounds = getTopHeightBounds()
+        dockEls.resize.setAttribute('aria-orientation', 'horizontal')
+        dockEls.resize.setAttribute('aria-valuemin', String(bounds.min))
+        dockEls.resize.setAttribute('aria-valuemax', String(bounds.max))
+        dockEls.resize.setAttribute('aria-valuenow', String(Math.round(dockEls.dock.getBoundingClientRect().height)))
+      }
+    }
+    function syncEditorMonitorStrip () {
+      dockEls.editorStrip.hidden = !dockState.open || dockState.focus
+    }
+    function applyDockState () {
+      const focus = dockState.focus
+      const dockVisible = dockState.open && !focus
+      syncViewClasses()
+      dockEls.dock.hidden = !dockVisible
+      dockEls.body.classList.toggle('dock-side', effectiveSide())
+      dockEls.body.classList.toggle('dock-expanded', dockVisible && dockState.expanded)
+      appShell.classList.toggle('has-dock-expanded', dockVisible && dockState.expanded)
+      dockEls.body.style.setProperty('--dock-side-w', `${dockState.sideWidth}px`)
+      dockEls.expand.setAttribute('aria-expanded', String(dockVisible && dockState.expanded))
+      dockEls.expand.setAttribute('aria-label', dockState.expanded ? '收起监控详情' : '展开监控详情')
+      dockEls.expandLabel.textContent = dockState.expanded ? '收起' : '展开'
+      dockEls.position.textContent = dockState.position === 'side' ? '停靠顶部' : '停靠右侧'
+      updateDockEntry()
+      updateDockResizeAria()
+      syncEditorMonitorStrip()
+    }
+    function setActiveView (view) {
+      if (view !== 'files' && view !== 'sync') return
+      activeView = view
+      dockState.focus = false
+      applyDockState()
+    }
+    function exitMonitorFocus (focusEntry) {
+      dockState.focus = false
+      applyDockState()
+      if (focusEntry) dockEls.entry.focus()
+    }
+    function refreshMonitorTimestamp (announce) {
+      const now = new Date()
+      const stamp = [now.getHours(), now.getMinutes(), now.getSeconds()].map(value => String(value).padStart(2, '0')).join(':')
+      document.querySelectorAll('[data-monitor-updated]').forEach(element => { element.textContent = `更新于 ${stamp}` })
+      if (announce) showToast('监控采样已更新 · 静态演示数据')
+    }
+    tabs.forEach(tab => tab.addEventListener('click', () => setActiveView(tab.dataset.view)))
+    tabs.forEach((tab, index) => tab.addEventListener('keydown', event => {
+      if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
+      event.preventDefault()
+      const next = tabs[(index + (event.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length]
+      setActiveView(next.dataset.view)
+      next.focus()
+    }))
+    dockEls.entry.addEventListener('click', () => {
+      if (dockState.focus) { exitMonitorFocus(false); return }
+      if (dockState.open) {
+        dockState.open = false
+        saveDockState()
+        applyDockState()
+        return
+      }
+      dockState.open = true
+      dockState.expanded = false
+      saveDockState()
+      applyDockState()
+    })
+    dockEls.close.addEventListener('click', () => {
+      dockState.open = false
+      saveDockState()
+      applyDockState()
+      dockEls.entry.focus()
+    })
+    dockEls.expand.addEventListener('click', () => {
+      dockState.expanded = !dockState.expanded
+      saveDockState()
+      applyDockState()
+    })
+    dockEls.position.addEventListener('click', () => {
+      dockState.position = dockState.position === 'side' ? 'top' : 'side'
+      saveDockState()
+      applyDockState()
+    })
+    dockEls.focus.addEventListener('click', () => {
+      dockState.focus = true
+      applyDockState()
+      dockEls.back.focus()
+    })
+    dockEls.back.addEventListener('click', () => exitMonitorFocus(true))
+    let dockDrag = null
+    function setDockWidth (width) {
+      dockState.sideWidth = clampValue(Math.round(width), 260, 360)
+      dockEls.body.style.setProperty('--dock-side-w', `${dockState.sideWidth}px`)
+      updateDockResizeAria()
+    }
+    function setDockTopHeight (height) {
+      const bounds = getTopHeightBounds()
+      const next = clampValue(Math.round(height), bounds.min, bounds.max)
+      dockEls.body.style.setProperty('--dock-top-h', `${next}px`)
+      updateDockResizeAria()
+    }
+    dockEls.resize.addEventListener('keydown', event => {
+      if (dockEls.dock.hidden || !dockState.expanded) return
+      const side = effectiveSide()
+      let handled = true
+      if (side) {
+        if (event.key === 'ArrowRight') setDockWidth(dockState.sideWidth + 16)
+        else if (event.key === 'ArrowLeft') setDockWidth(dockState.sideWidth - 16)
+        else if (event.key === 'Home') setDockWidth(260)
+        else if (event.key === 'End') setDockWidth(360)
+        else handled = false
+        if (handled) saveDockState()
+      } else {
+        const current = dockEls.dock.getBoundingClientRect().height
+        const bounds = getTopHeightBounds()
+        if (event.key === 'ArrowDown') setDockTopHeight(current + 16)
+        else if (event.key === 'ArrowUp') setDockTopHeight(current - 16)
+        else if (event.key === 'Home') setDockTopHeight(bounds.min)
+        else if (event.key === 'End') setDockTopHeight(bounds.max)
+        else handled = false
+      }
+      if (handled) event.preventDefault()
+    })
+    dockEls.resize.addEventListener('dblclick', () => {
+      if (effectiveSide()) { setDockWidth(304); saveDockState() }
+      else { dockEls.body.style.removeProperty('--dock-top-h'); updateDockResizeAria() }
+    })
+    dockEls.resize.addEventListener('pointerdown', event => {
+      if (event.button !== undefined && event.button !== 0) return
+      event.preventDefault()
+      const rect = dockEls.dock.getBoundingClientRect()
+      dockDrag = { side: effectiveSide(), startX: event.clientX, startY: event.clientY, startW: rect.width, startH: rect.height, pointerId: event.pointerId }
+      try { dockEls.resize.setPointerCapture(event.pointerId) } catch (error) {}
+      document.body.classList.add('dock-resizing')
+    })
+    dockEls.resize.addEventListener('pointermove', event => {
+      if (!dockDrag) return
+      if (dockDrag.side) setDockWidth(dockDrag.startW - (event.clientX - dockDrag.startX))
+      else setDockTopHeight(dockDrag.startH + (event.clientY - dockDrag.startY))
+    })
+    function finishDockDrag () {
+      if (!dockDrag) return
+      const wasSide = dockDrag.side
+      try { dockEls.resize.releasePointerCapture(dockDrag.pointerId) } catch (error) {}
+      dockDrag = null
+      document.body.classList.remove('dock-resizing')
+      if (wasSide) saveDockState()
+    }
+    dockEls.resize.addEventListener('pointerup', finishDockDrag)
+    dockEls.resize.addEventListener('pointercancel', finishDockDrag)
+    window.addEventListener('resize', () => { if (dockState.open && !dockState.focus) applyDockState() })
+    document.querySelectorAll('[data-toast]').forEach(button => button.addEventListener('click', () => showToast(button.dataset.toast)))
+    document.getElementById('file-search').addEventListener('input', event => {
+      const query = event.target.value.trim().toLowerCase()
+      document.querySelectorAll('#file-rows tr').forEach(row => { row.hidden = !row.dataset.name.toLowerCase().includes(query) })
+    })
+    const previewData = {
+      'deploy.yaml': { size: '4.8 KB', time: '今天 09:41', type: 'YAML', code: '# deployment target\nservice: tabby-edge\nreplicas: 3\nhealthcheck:\n  path: /healthz\n  interval: 15s\nimage: registry.example/tabby:stable\nrestart: on-failure' },
+      'healthcheck.sh': { size: '1.2 KB', time: '今天 08:16', type: 'Shell', code: '#!/bin/sh\nset -eu\ncurl -fsS http://127.0.0.1:8080/healthz\necho "service healthy"' },
+      'release-notes.txt': { size: '2.1 KB', time: '昨天 17:52', type: '纯文本', code: 'Tabby Edge 2.4.1\n\n• Improved SSH reconnect handling\n• Added bounded SFTP previews\n• Fixed detached tab restoration' },
+      'service-map.png': { size: '186 KB', time: '12月 20日', type: 'PNG 图像', code: '[图像文件不适用于文本编辑]\n\n尺寸 1280 × 720\n读取限制 8 MB' },
+      'app.yaml': { size: '912 B', time: '昨天 18:11', type: 'YAML', code: 'logging:\n  level: info\nhttp:\n  port: 8080\nfeatures:\n  metrics: true' },
+      'service.log': { size: '42 KB', time: '今天 09:44', type: '纯文本', code: '09:42:01 service started\n09:42:03 health check passed\n09:43:15 request completed 200' },
+      'deploy.log': { size: '8.3 KB', time: '今天 09:43', type: '纯文本', code: 'Deploy 2.4.1\nPreparing release...\nHealth check passed.' },
+      'package.json': { size: '1.7 KB', time: '今天 09:40', type: 'JSON', code: '{\n  "name": "tabby-edge",\n  "version": "2.4.1",\n  "private": true\n}' },
+      'README.md': { size: '3.4 KB', time: '昨天 16:20', type: 'Markdown', code: '# Release bundle\n\nDeployment files for Tabby Edge.' },
+    }
+    const directoryContents = {
+      '/': [{ name: 'srv', kind: 'directory', time: '今天 09:42', permission: 'drwxr-xr-x' }, { name: 'home', kind: 'directory', time: '昨天 17:03', permission: 'drwxr-xr-x' }],
+      '/home': [{ name: 'ops', kind: 'directory', time: '昨天 17:03', permission: 'drwx------' }],
+      '/home/ops': [{ name: 'projects', kind: 'directory', time: '今天 08:15', permission: 'drwxr-xr-x' }],
+      '/home/ops/projects': [],
+      '/srv': [{ name: 'tabby', kind: 'directory', time: '今天 09:42', permission: 'drwxr-xr-x' }, { name: 'www', kind: 'directory', time: '12月 18日', permission: 'drwxr-xr-x' }],
+      '/srv/www': [{ name: 'html', kind: 'directory', time: '12月 18日', permission: 'drwxr-xr-x' }],
+      '/srv/www/html': [],
+      '/srv/tabby': [{ name: 'config', kind: 'directory', time: '昨天 18:11', permission: 'drwxr-x---' }, { name: 'logs', kind: 'directory', time: '今天 09:44', permission: 'drwxr-xr-x' }, { name: 'releases', kind: 'directory', time: '今天 09:42', permission: 'drwxr-xr-x' }],
+      '/srv/tabby/releases': [
+        { name: 'current', kind: 'directory', time: '今天 09:42', permission: 'drwxr-xr-x' },
+        { name: 'logs', kind: 'directory', time: '今天 09:38', permission: 'drwxr-xr-x' },
+        { name: 'config', kind: 'directory', time: '昨天 18:11', permission: 'drwxr-x---' },
+        { name: 'deploy.yaml', kind: 'file', time: '今天 09:41', permission: '-rw-r-----' },
+        { name: 'healthcheck.sh', kind: 'file', time: '今天 08:16', permission: '-rwxr-xr-x' },
+        { name: 'release-notes.txt', kind: 'file', time: '昨天 17:52', permission: '-rw-r--r--' },
+        { name: 'service-map.png', kind: 'file', time: '12月 20日', permission: '-rw-r--r--' },
+      ],
+      '/srv/tabby/releases/current': [
+        { name: 'static', kind: 'directory', time: '今天 09:40', permission: 'drwxr-xr-x' },
+        { name: 'healthcheck.sh', kind: 'file', time: '今天 08:16', permission: '-rwxr-xr-x' },
+        { name: 'package.json', kind: 'file', time: '今天 09:40', permission: '-rw-r--r--' },
+        { name: 'README.md', kind: 'file', time: '昨天 16:20', permission: '-rw-r--r--' },
+      ],
+      '/srv/tabby/releases/current/static': [{ name: 'service-map.png', kind: 'file', time: '12月 20日', permission: '-rw-r--r--' }],
+      '/srv/tabby/releases/logs': [{ name: 'deploy.log', kind: 'file', time: '今天 09:43', permission: '-rw-r-----' }, { name: 'service.log', kind: 'file', time: '今天 09:44', permission: '-rw-r-----' }],
+      '/srv/tabby/releases/config': [{ name: 'app.yaml', kind: 'file', time: '昨天 18:11', permission: '-rw-r-----' }],
+      '/srv/tabby/logs': [{ name: 'service.log', kind: 'file', time: '今天 09:44', permission: '-rw-r-----' }],
+      '/srv/tabby/config': [{ name: 'app.yaml', kind: 'file', time: '昨天 18:11', permission: '-rw-r-----' }],
+    }
+    let currentPath = '/srv/tabby/releases'
+    let activeFile = 'deploy.yaml'
+    const drafts = new Map()
+    let editorSnapshot = ''
+    let editorSavedLabel = '远端快照'
+    const editor = document.getElementById('code-editor')
+    const editorScreen = document.getElementById('editor-screen')
+    function pathJoin (parent, name) { return `${parent.replace(/\/$/, '')}/${name}` || '/' }
+    function renderBreadcrumbs () {
+      const crumbs = document.getElementById('breadcrumbs')
+      const parts = currentPath.split('/').filter(Boolean)
+      const paths = ['/']
+      parts.forEach((part, index) => paths.push(`/${parts.slice(0, index + 1).join('/')}`))
+      crumbs.innerHTML = paths.map((path, index) => {
+        const label = index === 0 ? '⌂ /' : parts[index - 1]
+        const current = index === paths.length - 1
+        return `${index ? '<span class="crumb-separator">›</span>' : ''}<button class="crumb${current ? ' current' : ''}" data-path="${path}">${label}</button>`
+      }).join('')
+      crumbs.querySelectorAll('.crumb').forEach(button => button.addEventListener('click', () => renderDirectory(button.dataset.path)))
+      document.getElementById('go-parent').disabled = currentPath === '/'
+    }
+    function renderDirectory (path, selectName) {
+      currentPath = directoryContents[path] ? path : '/'
+      renderBreadcrumbs()
+      const entries = directoryContents[currentPath] || []
+      const tbody = document.getElementById('file-rows')
+      tbody.innerHTML = entries.map(entry => {
+        const file = entry.kind === 'file'
+        const fileInfo = previewData[entry.name]
+        const size = file ? fileInfo?.size || '—' : '—'
+        const icon = file ? (entry.name.endsWith('.sh') ? '⌘' : entry.name.endsWith('.png') ? '▧' : '◇') : '▰'
+        return `<tr tabindex="0" title="${file ? '单击预览，双击打开编辑器' : '双击打开文件夹'}" data-name="${entry.name}" data-kind="${entry.kind}"${file ? ' data-file="true"' : ''}><td><span class="file-name"><span class="file-icon${file ? '' : ' folder'}">${icon}</span>${entry.name}</span></td><td class="muted-cell">${entry.time}</td><td class="muted-cell">${size}</td><td class="muted-cell">${entry.permission}</td></tr>`
+      }).join('')
+      document.getElementById('item-count').textContent = `${entries.length} 个项目`
+      document.getElementById('directory-label').textContent = `远端目录 · ${currentPath}`
+      tbody.querySelectorAll('tr').forEach(row => {
+        row.addEventListener('click', () => {
+          tbody.querySelectorAll('tr').forEach(item => item.classList.toggle('selected', item === row))
+          if (row.dataset.kind === 'file') {
+            activeFile = row.dataset.name
+            renderPreview(activeFile)
+          } else {
+            document.getElementById('preview-name').textContent = row.dataset.name
+            document.getElementById('preview-type').textContent = '文件夹'
+            document.getElementById('preview-size').textContent = `${directoryContents[pathJoin(currentPath, row.dataset.name)]?.length || 0} 个项目`
+            document.getElementById('preview-time').textContent = row.cells[1].textContent
+            document.querySelector('.preview-label').textContent = '目录'
+            document.getElementById('preview-code').textContent = '双击此文件夹进入目录。'
+          }
+        })
+        row.addEventListener('dblclick', () => {
+          if (row.dataset.kind === 'directory') {
+            const next = pathJoin(currentPath, row.dataset.name)
+            if (directoryContents[next]) { renderDirectory(next) }
+          } else {
+            openEditor(row.dataset.name)
+          }
+        })
+        row.addEventListener('keydown', event => {
+          if (event.key === 'Enter') {
+            if (row.dataset.kind === 'directory') { renderDirectory(pathJoin(currentPath, row.dataset.name)) } else { openEditor(row.dataset.name) }
+          }
+          if (event.key === ' ') { event.preventDefault(); row.click() }
+        })
+      })
+      const chosen = selectName && tbody.querySelector(`[data-name="${selectName}"]`)
+      if (chosen) { chosen.classList.add('selected'); activeFile = selectName; renderPreview(selectName) }
+      else {
+        document.getElementById('preview-name').textContent = currentPath.split('/').filter(Boolean).pop() || '/'
+        document.getElementById('preview-size').textContent = `${entries.length} 个项目`
+        document.getElementById('preview-time').textContent = '远端目录'
+        document.getElementById('preview-type').textContent = '文件夹'
+        document.querySelector('.preview-label').textContent = '目录'
+        document.getElementById('preview-code').textContent = '单击文件查看预览。\n双击子文件夹进入下一层目录。'
+      }
+    }
+    function renderPreview (name) {
+      const data = previewData[name]
+      const text = drafts.get(name) ?? data.code
+      document.getElementById('preview-name').textContent = name
+      document.getElementById('preview-size').textContent = data.size
+      document.getElementById('preview-time').textContent = data.time
+      document.getElementById('preview-type').textContent = `${data.type} · UTF-8`
+      document.querySelector('.preview-label').textContent = drafts.has(name) ? '会话草稿预览' : '只读预览'
+      document.getElementById('preview-code').textContent = text
+    }
+    function openEditor (name) {
+      const data = previewData[name]
+      if (data.type === 'PNG 图像') {
+        showToast('图像文件使用只读预览，文本编辑器不适用。')
+        return
+      }
+      activeFile = name
+      editorSnapshot = drafts.get(name) ?? data.code
+      editor.value = editorSnapshot
+      editorSavedLabel = drafts.has(name) ? '会话草稿' : '远端快照'
+      document.getElementById('editor-file-name').textContent = name
+      document.getElementById('editor-file-path').textContent = pathJoin(currentPath, name)
+      document.getElementById('editor-language').textContent = data.type
+      document.getElementById('editor-save-state').textContent = editorSavedLabel
+      editorScreen.hidden = false
+      updateEditorStatus()
+      syncEditorMonitorStrip()
+      editor.focus()
+    }
+    function updateEditorStatus () {
+      const dirty = editor.value !== editorSnapshot
+      document.getElementById('editor-save-state').textContent = dirty ? '未保存修改' : editorSavedLabel
+      document.getElementById('editor-dirty').textContent = dirty ? '●' : ''
+      document.getElementById('editor-gutter').innerHTML = Array.from({ length: Math.max(1, editor.value.split('\n').length) }, (_, index) => index + 1).join('<br>')
+      document.getElementById('editor-save-draft').disabled = !dirty
+    }
+    editor.addEventListener('input', updateEditorStatus)
+    const discardDialog = document.getElementById('discard-dialog')
+    const discardCancel = document.getElementById('discard-cancel')
+    const discardConfirm = document.getElementById('discard-confirm')
+    const discardSave = document.getElementById('discard-save')
+    let dialogOpen = false
+    function isEditorDirty () { return editor.value !== editorSnapshot }
+    function setBackgroundInert (inert) {
+      appShell.inert = inert
+      editorScreen.inert = inert
+    }
+    function closeEditorNow () {
+      dialogOpen = false
+      discardDialog.hidden = true
+      setBackgroundInert(false)
+      editorScreen.hidden = true
+      renderPreview(activeFile)
+      const row = document.querySelector(`#file-rows tr[data-name="${CSS.escape(activeFile)}"]`)
+      if (row) row.focus()
+    }
+    function openDiscardDialog () {
+      document.getElementById('discard-file').textContent = activeFile
+      dialogOpen = true
+      discardDialog.hidden = false
+      setBackgroundInert(true)
+      discardCancel.focus()
+    }
+    function closeDiscardDialog () {
+      dialogOpen = false
+      discardDialog.hidden = true
+      setBackgroundInert(false)
+      document.getElementById('close-editor').focus()
+    }
+    function saveDraftAndClose () {
+      drafts.set(activeFile, editor.value)
+      editorSnapshot = editor.value
+      editorSavedLabel = '会话草稿已保存'
+      updateEditorStatus()
+      closeEditorNow()
+      showToast(`已保存“${activeFile}”为会话草稿并返回文件列表`)
+    }
+    document.getElementById('editor-save-draft').addEventListener('click', () => {
+      drafts.set(activeFile, editor.value)
+      editorSnapshot = editor.value
+      editorSavedLabel = '会话草稿已保存'
+      updateEditorStatus()
+      renderPreview(activeFile)
+      showToast(`“${activeFile}”已保存为本次会话草稿（仅当前页面有效）`)
+    })
+    document.getElementById('editor-simulate-save').addEventListener('click', () => {
+      drafts.set(activeFile, editor.value)
+      editorSnapshot = editor.value
+      editorSavedLabel = '模拟保存完成'
+      updateEditorStatus()
+      renderPreview(activeFile)
+      showToast(`已演示“${activeFile}”远端保存成功状态。没有发送真实写入请求。`)
+    })
+    document.getElementById('close-editor').addEventListener('click', () => {
+      if (isEditorDirty()) { openDiscardDialog(); return }
+      closeEditorNow()
+    })
+    discardCancel.addEventListener('click', closeDiscardDialog)
+    discardConfirm.addEventListener('click', () => {
+      editor.value = editorSnapshot
+      updateEditorStatus()
+      closeEditorNow()
+      showToast('已放弃未保存的修改')
+    })
+    discardSave.addEventListener('click', saveDraftAndClose)
+    discardDialog.addEventListener('keydown', event => {
+      if (event.key !== 'Tab') return
+      const focusables = [discardCancel, discardConfirm, discardSave]
+      const first = focusables[0]
+      const last = focusables[focusables.length - 1]
+      if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus() }
+      else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus() }
+    })
+    document.addEventListener('keydown', event => {
+      if (event.key !== 'Escape') return
+      if (dialogOpen) { event.preventDefault(); closeDiscardDialog(); return }
+      if (!editorScreen.hidden) {
+        event.preventDefault()
+        if (isEditorDirty()) openDiscardDialog()
+        else closeEditorNow()
+        return
+      }
+      if (dockState.focus) { event.preventDefault(); exitMonitorFocus(true); return }
+      if (dockState.open && dockState.expanded) {
+        event.preventDefault()
+        dockState.expanded = false
+        saveDockState()
+        applyDockState()
+      }
+    })
+    window.addEventListener('beforeunload', event => {
+      if ((!editorScreen.hidden && isEditorDirty()) || drafts.size > 0) {
+        event.preventDefault()
+        event.returnValue = ''
+      }
+    })
+    renderPreview(activeFile)
+    document.getElementById('follow-switch').addEventListener('click', event => {
+      const enabled = event.currentTarget.classList.toggle('on')
+      event.currentTarget.setAttribute('aria-pressed', String(enabled))
+      showToast(enabled ? '已开启跟随更新 · 原型演示' : '已暂停跟随更新 · 原型演示')
+    })
+    const selectAllAdditions = document.getElementById('select-all-additions')
+    const changeBoxes = [...document.querySelectorAll('.change-select')]
+    const approveHint = document.getElementById('approve-hint')
+    const approveCount = document.getElementById('approve-count')
+    const conflictToggle = document.getElementById('conflict-toggle')
+    const conflictDetail = document.getElementById('conflict-detail')
+    let dryRunTimer = null
+    let syncChecked = false
+    let grantRevoked = false
+    function setFlowState (stateId) {
+      document.querySelectorAll('.status-flow b').forEach(item => item.classList.toggle('current', item.id === stateId))
+    }
+    function updateSelectAllState () {
+      const checked = changeBoxes.filter(box => box.checked).length
+      selectAllAdditions.checked = checked === changeBoxes.length
+      selectAllAdditions.indeterminate = checked > 0 && checked < changeBoxes.length
+    }
+    function updateApproveFeedback () {
+      if (grantRevoked) {
+        approveCount.textContent = ''
+        approveHint.textContent = '本地目录授权已撤销，需重新授权后才能运行检查与审批。'
+        return
+      }
+      if (!syncChecked) {
+        approveCount.textContent = ''
+        approveHint.textContent = '需先完成 dry-run；审批还要求连接具备安全的远端新增能力'
+        return
+      }
+      const selected = changeBoxes.filter(box => box.checked).length
+      approveCount.textContent = selected ? `（已选 ${selected} 项）` : '（未选择）'
+      approveHint.textContent = selected
+        ? `已完成 dry-run，已选 ${selected} 个新增文件；当前连接缺少安全的远端新增能力，审批保持禁用。`
+        : '已完成 dry-run；请先勾选要批准的新增文件。当前连接缺少安全的远端新增能力，审批保持禁用。'
+    }
+    function resetApprovalUI () {
+      syncChecked = false
+      changeBoxes.forEach(box => { box.checked = false })
+      updateSelectAllState()
+      conflictDetail.hidden = true
+      conflictToggle.setAttribute('aria-expanded', 'false')
+      conflictToggle.textContent = '查看详情'
+      updateApproveFeedback()
+    }
+    changeBoxes.forEach(box => box.addEventListener('change', () => {
+      updateSelectAllState()
+      updateApproveFeedback()
+    }))
+    selectAllAdditions.addEventListener('change', event => {
+      changeBoxes.forEach(box => { box.checked = event.currentTarget.checked })
+      updateSelectAllState()
+      updateApproveFeedback()
+    })
+    conflictToggle.addEventListener('click', () => {
+      const open = conflictDetail.hidden
+      conflictDetail.hidden = !open
+      conflictToggle.setAttribute('aria-expanded', String(open))
+      conflictToggle.textContent = open ? '收起详情' : '查看详情'
+    })
+    document.getElementById('dry-run').addEventListener('click', event => {
+      const button = event.currentTarget
+      clearTimeout(dryRunTimer)
+      document.getElementById('dryrun-result').classList.remove('visible')
+      document.getElementById('pause-sync').disabled = true
+      document.getElementById('sync-status').textContent = '正在扫描与校验…'
+      document.getElementById('baseline-state').textContent = '检查中，尚未建立'
+      button.disabled = true
+      button.textContent = '检查中…'
+      resetApprovalUI()
+      approveCount.textContent = '（检查中）'
+      approveHint.textContent = '正在扫描并校验新增文件…'
+      setFlowState('state-scan')
+      dryRunTimer = setTimeout(() => {
+        button.disabled = false
+        button.textContent = '↻ 重新运行 dry-run'
+        document.getElementById('dryrun-result').classList.add('visible')
+        document.getElementById('sync-status').textContent = '检查完成 · 有冲突'
+        document.getElementById('baseline-state').textContent = '当前会话内有效'
+        document.getElementById('pause-sync').disabled = false
+        syncChecked = true
+        setFlowState('state-review')
+        updateSelectAllState()
+        updateApproveFeedback()
+        showToast('dry-run 已完成。请勾选新增文件并处理冲突；写入保持禁用。')
+      }, 700)
+    })
+    document.getElementById('pause-sync').addEventListener('click', event => {
+      clearTimeout(dryRunTimer)
+      event.currentTarget.disabled = true
+      document.getElementById('sync-status').textContent = '已暂停'
+      document.getElementById('baseline-state').textContent = '已清除，需要重新扫描'
+      document.getElementById('dryrun-result').classList.remove('visible')
+      const button = document.getElementById('dry-run')
+      button.disabled = false
+      button.textContent = '▶ 运行 dry-run'
+      resetApprovalUI()
+      setFlowState('state-idle')
+      showToast('已暂停并清除当前 dry-run 基线 · 原型演示')
+    })
+    document.getElementById('revoke-grant').addEventListener('click', () => {
+      clearTimeout(dryRunTimer)
+      grantRevoked = true
+      document.getElementById('grant-state').innerHTML = '<i class="grant-dot" style="background:var(--red)"></i><span style="color:#ff9ba0">本地目录授权已撤销</span>'
+      document.getElementById('sync-status').textContent = '授权已撤销'
+      document.getElementById('baseline-state').textContent = '已清除'
+      document.getElementById('dryrun-result').classList.remove('visible')
+      const button = document.getElementById('dry-run')
+      button.disabled = true
+      button.textContent = '▶ 运行 dry-run'
+      document.getElementById('pause-sync').disabled = true
+      resetApprovalUI()
+      setFlowState('')
+      showToast('授权已撤销，当前审批和基线已失效 · 原型演示')
+    })
+    document.getElementById('monitor-refresh').addEventListener('click', () => refreshMonitorTimestamp(true))
+    document.getElementById('go-parent').addEventListener('click', () => {
+      if (currentPath === '/') { return }
+      const parent = currentPath.split('/').filter(Boolean).slice(0, -1)
+      renderDirectory(parent.length ? `/${parent.join('/')}` : '/')
+    })
+    renderDirectory(currentPath, 'deploy.yaml')
+    applyDockState()
+    refreshMonitorTimestamp(false)
+  </script>
+</body>
+</html>

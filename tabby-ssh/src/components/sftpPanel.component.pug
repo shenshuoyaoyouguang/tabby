@@ -39,7 +39,18 @@
 
     button.btn.btn-link.text-decoration-none(type='button', (click)='close()', [attr.aria-label]='"Close SFTP panel"|translate') !{require('../../../tabby-core/src/icons/times.svg')}
 
-.directory-status
+.sftp-workspace-tabs(role='tablist', aria-label='SFTP workspace')
+    button.sftp-workspace-tab(type='button', role='tab', [class.active]='activeView === "files"', [attr.aria-selected]='activeView === "files"', (click)='setView("files")')
+        i.fas.fa-folder-open.me-2(aria-hidden='true')
+        span(translate) Files
+    button.sftp-workspace-tab(type='button', role='tab', [class.active]='activeView === "monitor"', [attr.aria-selected]='activeView === "monitor"', (click)='setView("monitor")')
+        i.fas.fa-heartbeat.me-2(aria-hidden='true')
+        span(translate) Host monitor
+    button.sftp-workspace-tab(type='button', role='tab', [class.active]='activeView === "sync"', [attr.aria-selected]='activeView === "sync"', (click)='setView("sync")')
+        i.fas.fa-exchange-alt.me-2(aria-hidden='true')
+        span(translate) Sync
+
+.directory-status(*ngIf='activeView === "files"')
     label.form-check.form-switch(*ngIf='directoryPollingAllowed && sftp && !disconnected')
         input.form-check-input(type='checkbox', [checked]='autoRefresh', (change)='setAutoRefresh($any($event.target).checked)')
         span.form-check-label(translate) Auto-refresh
@@ -57,7 +68,7 @@
         span(translate) Last updated
         |  {{lastRefresh|tabbyDate}}
 
-.filter-bar.px-3.py-2.border-bottom(*ngIf='showFilter')
+.filter-bar.px-3.py-2.border-bottom(*ngIf='activeView === "files" && showFilter')
     .input-group
         input.form-control(
             type='text',
@@ -70,7 +81,7 @@
         button.btn.btn-secondary((click)='clearFilter()')
             i.fas.fa-times
 
-.body(dropZone, (transfer)='uploadOneFolder($event)')
+.body(dropZone, *ngIf='activeView === "files"', (transfer)='uploadOneFolder($event)')
     a.alert.alert-info.d-flex.align-items-center(
         *ngIf='shouldShowCWDTip && !cwdDetectionAvailable',
         (click)='platform.openExternal("https://tabby.sh/go/cwd-detection")'
@@ -93,11 +104,15 @@
                 div(translate) Go up
             .list-group-item.list-group-item-action.d-flex.align-items-center(
                 *ngFor='let item of filteredFileList; trackBy: trackItem',
+                [class.active]='selectedItemPath === item.fullPath',
                 (contextmenu)='showContextMenu(item, $event)'
             )
                 button.file-name.btn.btn-link.text-decoration-none(
-                    type='button', (click)='open(item)', [disabled]='disconnected',
-                    [title]='(item.isDirectory ? "Open directory" : previewEnabled ? "Read-only preview" : "Download")|translate'
+                    type='button',
+                    (click)='handleItemClick(item)',
+                    (dblclick)='handleItemDoubleClick(item, $event)',
+                    [disabled]='disconnected',
+                    [title]='(item.isDirectory ? "Double-click to open directory" : previewEnabled ? "Click to preview · double-click to edit text files" : "Download")|translate'
                 )
                     i.fa-fw.me-1([class]='getIcon(item)', aria-hidden='true')
                     | {{item.name}}
@@ -113,3 +128,23 @@
         .alert.alert-info.text-center.mt-3(*ngIf='fileList !== null && filteredFileList.length === 0 && showFilter && filterText.trim() !== ""')
             i.fas.fa-search.me-2
             span(translate) No files match the filter "{{filterText}}"
+
+ssh-monitor-panel.embedded-module(
+    *ngIf='monitorMetrics',
+    [hidden]='activeView !== "monitor"',
+    [active]='activeView === "monitor" && tabActive',
+    [metrics]='monitorMetrics',
+    [source]='monitorSource',
+    (closed)='setView("files")'
+)
+
+ssh-sync-panel.embedded-module(
+    *ngIf='syncContext',
+    [hidden]='activeView !== "sync"',
+    [context]='syncContext',
+    [suggestedRemoteRoot]='path',
+    (closed)='setView("files")'
+)
+
+.workspace-unavailable(*ngIf='activeView === "monitor" && !monitorMetrics', role='status', translate) Host monitoring is unavailable until the SSH session is ready.
+.workspace-unavailable(*ngIf='activeView === "sync" && !syncContext', role='status', translate) Synchronization is unavailable until the SSH session is ready.

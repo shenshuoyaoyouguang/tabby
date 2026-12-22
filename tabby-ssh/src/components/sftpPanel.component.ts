@@ -4,14 +4,16 @@ import { Component, ElementRef, HostListener, Input, NgZone, OnDestroy, Output, 
 import { NgbModal, NgbModalRef } from '@ng-bootstrap/ng-bootstrap'
 import { Subscription } from 'rxjs'
 import { OPEN_READ } from 'russh'
-import { FileUpload, DirectoryUpload, DirectoryDownload, MenuItemOptions, NotificationsService, PlatformService, CommandService, CommandLocation, ConfigService, AppService } from 'tabby-core'
+import { FileUpload, HTMLFileUpload, DirectoryUpload, DirectoryDownload, MenuItemOptions, NotificationsService, PlatformService, CommandService, CommandLocation, ConfigService, AppService } from 'tabby-core'
 import { SFTPSession, SFTPFile } from '../session/sftp'
 import { SFTPOperationError, SFTPOperationOptions } from '../session/sftpCoordinator'
-import { PreviewError, previewFollowSeconds } from '../session/sftpPreview'
+import { PreviewError, previewFollowSeconds, supportsTextPreview } from '../session/sftpPreview'
 import { SSHSession } from '../session/ssh'
 import { SFTPCreateDirectoryModalComponent } from './sftpCreateDirectoryModal.component'
 import { SFTPPreviewModalComponent } from './sftpPreviewModal.component'
 import { SSHTabComponent } from './sshTab.component'
+import type { SSHMetrics } from '../session/sshMetrics'
+import type { SSHSyncContext } from './sshSyncPanel.component'
 
 interface PathSegment {
     name: string
@@ -38,6 +40,10 @@ export class SFTPPanelComponent implements OnDestroy {
     @Output() pathChange = new EventEmitter<string>()
     pathSegments: PathSegment[] = []
     @Input() cwdDetectionAvailable = false
+    @Input() monitorMetrics: Pick<SSHMetrics, 'sample'|'ping'|'traceroute'>|null = null
+    @Input() monitorSource = ''
+    @Input() syncContext: SSHSyncContext|null = null
+    activeView: 'files'|'monitor'|'sync' = 'files'
     editingPath: string|null = null
     showFilter = false
     filterText = ''
@@ -68,6 +74,8 @@ export class SFTPPanelComponent implements OnDestroy {
     private destroyed = false
     private observer?: IntersectionObserver
     private previewModal?: NgbModalRef
+    private itemClickTimer?: ReturnType<typeof setTimeout>
+    selectedItemPath?: string
 
     constructor (
         private ngbModal: NgbModal,
@@ -120,12 +128,23 @@ export class SFTPPanelComponent implements OnDestroy {
 
     ngOnDestroy (): void {
         this.destroyed = true
+        clearTimeout(this.itemClickTimer)
+        clearTimeout(this.itemClickTimer)
         this.observer?.disconnect()
         this.subscriptions.unsubscribe()
         this.updateVisibility()
         if (this.sftpReady) {
             void this.sftp.close()
         }
+    }
+
+    setView (view: 'files'|'monitor'|'sync'): void {
+        if (this.activeView === view) { return }
+        if (this.activeView === 'files' && view !== 'files') {
+            this.listingDirty = true
+        }
+        this.activeView = view
+        this.updateVisibility()
     }
 
     @HostListener('document:visibilitychange')
@@ -135,7 +154,7 @@ export class SFTPPanelComponent implements OnDestroy {
         while (tab && tab !== activeTab) {
             tab = tab.parent
         }
-        const visible = !this.destroyed && this.tabActive && this.inViewport && !this.host.nativeElement.ownerDocument.hidden &&
+        const visible = !this.destroyed && this.activeView === 'files' && this.tabActive && this.inViewport && !this.host.nativeElement.ownerDocument.hidden &&
             (activeTab === this.tab || tab !== null)
         if (visible === this.visible) {
             return
@@ -331,7 +350,7 @@ export class SFTPPanelComponent implements OnDestroy {
     }
 
     getFileType (fileExtension: string): string {
-        const codeExtensions = ['js', 'ts', 'py', 'java', 'cpp', 'h', 'cs', 'html', 'css', 'rb', 'php', 'swift', 'go', 'kt', 'sh', 'json', 'cc', 'c', 'xml']
+        const codeExtensions = ['js', 'ts', 'py', 'java', 'cpp', 'h', 'cs', 'html', 'css', 'rb', 'php', 'swift', 'go', 'kt', 'sh', 'json', 'cc', 'c', 'xml', 'yaml', 'yml', 'toml', 'ini', 'conf', 'md', 'csv']
         const imageExtensions = ['jpg', 'jpeg', 'png', 'gif', 'bmp']
         const pdfExtensions = ['pdf']
         const archiveExtensions = ['zip', 'rar', 'tar', 'gz']
@@ -395,7 +414,31 @@ export class SFTPPanelComponent implements OnDestroy {
         this.navigate(path.dirname(this.path))
     }
 
-    async open (item: SFTPFile): Promise<void> {
+    handleItemClick (item: SFTPFile): void {
+        this.selectedItemPath = item.fullPath
+        clearTimeout(this.itemClickTimer)
+        if (item.isDirectory) { return }
+        this.itemClickTimer = setTimeout(() => { void this.open(item) }, 220)
+    }
+
+    handleItemDoubleClick (item: SFTPFile, event: MouseEvent): void {
+        event.preventDefault()
+        event.stopPropagation()
+        clearTimeout(this.itemClickTimer)
+        this.selectedItemPath = item.fullPath
+        if (item.isDirectory || item.isSymlink || this.isEditableTextFile(item)) {
+            void this.open(item, this.isEditableTextFile(item))
+        } else {
+            void this.open(item)
+        }
+    }
+
+    private isEditableTextFile (item: SFTPFile): boolean {
+        if (item.isDirectory || item.isSymlink || (item.mode & C.S_IFMT) !== C.S_IFREG) { return false }
+        return supportsTextPreview(item.name)
+    }
+
+    async open (item: SFTPFile, edit = false): Promise<void> {
         if (!this.canList) {
             return
         }
@@ -412,11 +455,11 @@ export class SFTPPanelComponent implements OnDestroy {
                     if (stat.isDirectory) {
                         await this.navigate(item.fullPath)
                     } else {
-                        await this.previewItem(item)
+                        await this.previewItem(item, false)
                     }
                 }
             } else {
-                await this.previewItem(item)
+                await this.previewItem(item, edit)
             }
         } catch (error) {
             if (!signal.aborted) {
@@ -429,7 +472,7 @@ export class SFTPPanelComponent implements OnDestroy {
         }
     }
 
-    private async previewItem (item: SFTPFile): Promise<void> {
+    private async previewItem (item: SFTPFile, editable = false): Promise<void> {
         if (!this.canList) {
             return
         }
@@ -438,7 +481,10 @@ export class SFTPPanelComponent implements OnDestroy {
             return
         }
         this.closePreview()
-        const modal = this.ngbModal.open(SFTPPreviewModalComponent, { size: 'lg', ariaLabelledBy: 'sftp-preview-title' })
+        const modal = this.ngbModal.open(SFTPPreviewModalComponent, {
+            size: editable ? 'xl' : 'lg', fullscreen: editable, backdrop: editable ? 'static' : true,
+            keyboard: !editable, ariaLabelledBy: 'sftp-preview-title',
+        })
         this.previewModal = modal
         const component: SFTPPreviewModalComponent = modal.componentInstance
         component.load(item.name, item.fullPath, {
@@ -457,13 +503,22 @@ export class SFTPPanelComponent implements OnDestroy {
                 }
             },
             openRead: ({ signal, deadline, queue }) => this.sftp.open(item.fullPath, OPEN_READ, this.operationOptions(signal, deadline, queue)),
-        }, this.followAllowed, this.followSeconds)
-        const download = await modal.result.catch(() => false)
+        }, this.followAllowed, this.followSeconds, editable ? async text => {
+            if (!this.canList || this.disconnected) { throw new Error('The SFTP connection is closed.') }
+            const transfer = new HTMLFileUpload(new File([text], path.basename(item.fullPath), { type: 'text/plain' }))
+            const signal = new AbortController().signal
+            const options = this.operationOptions(signal, Date.now() + 120_000, true)
+            await this.sftp.upload(item.fullPath, transfer, options)
+            await this.sftp.chmod(item.fullPath, item.mode & 0o7777, options)
+        } : undefined, editable)
+        const result = await modal.result.catch(() => false)
         component.preview?.close()
         if (this.previewModal === modal) {
             this.previewModal = undefined
         }
-        if (download === true) {
+        if (result === 'saved') {
+            this.refreshDirectory()
+        } else if (result === true) {
             await this.downloadItem(item)
         }
     }
