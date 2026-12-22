@@ -113,7 +113,7 @@ export class CoreCommandProvider extends CommandProvider {
                     hotkey: 'close-tab',
                     run: tab.effectivelyPinned ? undefined : async () => {
                         if (this.app.tabs.includes(tab)) {
-                            this.app.closeTab(tab, true)
+                            await this.app.closeTab(tab)
                         } else {
                             tab.destroy()
                         }
@@ -127,9 +127,7 @@ export class CoreCommandProvider extends CommandProvider {
                 locations: [CommandLocation.TabBodyMenu],
                 weight: 99,
                 group: 'core:close',
-                run: tab.effectivelyPinned ? undefined : async () => {
-                    tab.destroy()
-                },
+                run: tab.effectivelyPinned ? undefined : async () => this.app.closeTab(tab),
             })
 
             if (!context.tab.parent) {
@@ -141,7 +139,7 @@ export class CoreCommandProvider extends CommandProvider {
                     group: 'core:close',
                     run: async () => {
                         for (const t of this.app.tabs.filter(x => x !== tab)) {
-                            this.app.closeTab(t, true)
+                            await this.app.closeTab(t)
                         }
                     },
                 },
@@ -153,7 +151,7 @@ export class CoreCommandProvider extends CommandProvider {
                     group: 'core:close',
                     run: async () => {
                         for (const t of this.app.tabs.slice(this.app.tabs.indexOf(tab) + 1)) {
-                            this.app.closeTab(t, true)
+                            await this.app.closeTab(t)
                         }
                     },
                 },
@@ -165,7 +163,7 @@ export class CoreCommandProvider extends CommandProvider {
                     group: 'core:close',
                     run: async () => {
                         for (const t of this.app.tabs.slice(0, this.app.tabs.indexOf(tab))) {
-                            this.app.closeTab(t, true)
+                            await this.app.closeTab(t)
                         }
                     },
                 }])
@@ -190,6 +188,16 @@ export class CoreCommandProvider extends CommandProvider {
                     hotkey: 'duplicate-tab',
                     run: async () => this.app.duplicateTab(tab),
                 })
+                if (this.hostApp.platform !== Platform.Web && this.app.canTearOffTab(tab)) {
+                    commands.push({
+                        id: 'core:tear-off-tab',
+                        label: this.translate.instant('Open in separate window'),
+                        locations: [CommandLocation.TabHeaderMenu],
+                        group: 'core:common',
+                        weight: -1.55,
+                        run: async () => this.app.tearOffTab(tab),
+                    })
+                }
                 commands.push({
                     id: 'core:pin-tab',
                     label: this.translate.instant('Pin tab'),
@@ -320,7 +328,7 @@ export class CoreCommandProvider extends CommandProvider {
                     label: this.translate.instant('Close focused pane'),
                     locations: [],
                     hotkey: 'close-pane',
-                    run: tab.effectivelyPinned ? undefined : async () => tab.destroy(),
+                    run: tab.effectivelyPinned ? undefined : async () => this.app.closeTab(tab),
                 })
                 if (split.getAllTabs().length > 1) {
                     const paneActions: [string, string, () => void][] = [

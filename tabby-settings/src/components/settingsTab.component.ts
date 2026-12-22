@@ -2,7 +2,7 @@
 import { marker as _ } from '@biesbjerg/ngx-translate-extract-marker'
 import * as yaml from 'js-yaml'
 import { debounce } from 'utils-decorators/dist/esm/debounce/debounce'
-import { Component, Inject, Input, HostBinding, Injector } from '@angular/core'
+import { Component, Inject, Injectable, Input, HostBinding, Injector } from '@angular/core'
 import {
     ConfigService,
     BaseTabComponent,
@@ -15,6 +15,8 @@ import {
     AppService,
     LocaleService,
     TranslateService,
+    RecoveryToken,
+    TabRecoveryProvider,
 } from 'tabby-core'
 
 import { SettingsTabProvider } from '../api'
@@ -33,6 +35,9 @@ export class SettingsTabComponent extends BaseTabComponent {
     Platform = Platform
     configDefaults: any
     configFile: string
+    private savedConfigFile: string
+    private pendingConfigWrites = new Set<Promise<void>>()
+    private configWriteQueue: Promise<void> = Promise.resolve()
     isShellIntegrationInstalled = false
     checkingForUpdate = false
     updateAvailable = false
@@ -62,7 +67,10 @@ export class SettingsTabComponent extends BaseTabComponent {
         this.configDefaults = yaml.dump(config.getDefaults())
 
         const onConfigChange = () => {
-            this.configFile = config.readRaw()
+            // writeRaw 在重载前也会发出变更通知，期间保留编辑器和已保存的基准文本。
+            if (!this.pendingConfigWrites.size) {
+                this.syncConfigFile(this.savedConfigFile)
+            }
             this.padWindowControls = hostApp.platform === Platform.macOS
                 && config.store.appearance.tabsLocation !== 'top'
         }
@@ -100,9 +108,29 @@ export class SettingsTabComponent extends BaseTabComponent {
         }
     }
 
-    saveConfigFile () {
-        if (this.isConfigFileValid()) {
-            this.config.writeRaw(this.configFile)
+    async saveConfigFile () {
+        if (!this.isConfigFileValid()) {
+            return
+        }
+        const draft = this.configFile
+        const persist = async () => {
+            await this.config.writeRaw(draft)
+            this.syncConfigFile(draft)
+        }
+        const write = this.pendingConfigWrites.size ? this.configWriteQueue.then(persist) : persist()
+        this.configWriteQueue = write.catch(() => undefined)
+        this.pendingConfigWrites.add(write)
+        try {
+            await write
+        } finally {
+            this.pendingConfigWrites.delete(write)
+        }
+    }
+
+    private syncConfigFile (previous: string) {
+        this.savedConfigFile = this.config.readRaw()
+        if (this.configFile === previous) {
+            this.configFile = this.savedConfigFile
         }
     }
 
@@ -125,9 +153,49 @@ export class SettingsTabComponent extends BaseTabComponent {
         this.checkingForUpdate = false
     }
 
+    async getHandoffToken (): Promise<SettingsHandoffToken> {
+        // A destination must receive the post-write baseline. Waiting for the
+        // serialized queue also prevents an older in-flight write from landing
+        // after the destination has taken ownership of the draft.
+        while (this.pendingConfigWrites.size) {
+            await Promise.allSettled([...this.pendingConfigWrites])
+        }
+        return {
+            type: 'settings-handoff',
+            activeTab: this.activeTab,
+            showConfigDefaults: this.showConfigDefaults,
+            configFile: this.configFile !== this.savedConfigFile ? this.configFile : undefined,
+        }
+    }
+
     showReleaseNotes () {
         this.app.openNewTabRaw({
             type: ReleaseNotesComponent,
         })
+    }
+}
+
+interface SettingsHandoffToken extends RecoveryToken {
+    type: 'settings-handoff'
+    activeTab?: string
+    showConfigDefaults: boolean
+    configFile?: string
+}
+
+@Injectable()
+export class SettingsTabRecoveryProvider extends TabRecoveryProvider<SettingsTabComponent> {
+    async applicableTo (token: RecoveryToken) {
+        return token.type === 'settings-handoff'
+    }
+
+    async recover ({ activeTab, showConfigDefaults, configFile }: SettingsHandoffToken) {
+        return {
+            type: SettingsTabComponent,
+            inputs: {
+                activeTab,
+                showConfigDefaults,
+                ...(configFile !== undefined ? { configFile } : {}),
+            },
+        }
     }
 }

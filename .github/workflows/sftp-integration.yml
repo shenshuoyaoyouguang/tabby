@@ -1,0 +1,68 @@
+name: SFTP integration and desktop smoke
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  sftp-integration:
+    name: SFTP fixture, regression and integration tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Set up Node.js
+        uses: actions/setup-node@v4.4.0
+        with:
+          node-version: 22
+          cache: yarn
+          cache-dependency-path: '**/yarn.lock'
+      - name: Install build and OpenSSH prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libfontconfig1-dev libsecret-1-dev openssh-client
+          npm install --global yarn
+      - name: Install locked project dependencies
+        run: yarn --frozen-lockfile
+      - name: Build Electron application
+        run: yarn build
+      - name: Run SSH unit and real OpenSSH integration tests
+        run: yarn test:ssh-sftp-integration
+
+  sftp-electron-e2e:
+    name: Linux SFTP desktop smoke
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Set up Node.js
+        uses: actions/setup-node@v4.4.0
+        with:
+          node-version: 22
+          cache: yarn
+          cache-dependency-path: '**/yarn.lock'
+      - name: Install desktop, build and display prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libfontconfig1-dev libsecret-1-dev openssh-client xvfb
+          npm install --global yarn
+      - name: Install locked project dependencies
+        run: yarn --frozen-lockfile
+      - name: Build Electron application
+        run: yarn build
+      - name: Install pinned Playwright runner outside the repository manifest
+        run: npm install --prefix "$RUNNER_TEMP/sftp-e2e" --no-save --ignore-scripts --no-package-lock playwright@1.61.0
+      - name: Run disposable-OpenSSH Electron smoke test
+        env:
+          TABBY_SFTP_E2E_APP: ./app
+          TABBY_SFTP_PLAYWRIGHT_PATH: ${{ runner.temp }}/sftp-e2e/node_modules/playwright
+        run: xvfb-run -a yarn test:sftp-e2e

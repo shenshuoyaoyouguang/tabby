@@ -1,0 +1,125 @@
+header.monitor-header
+    .monitor-title
+        i.fas.fa-heartbeat(aria-hidden='true')
+        h2.h5.mb-0(translate) Server monitor
+    span.ms-auto {{ (!metrics ? 'Disconnected' : paused ? 'Paused' : 'Sampling') | translate }}
+    button.btn.btn-link.btn-sm(type='button', (click)='closed.emit()', [attr.aria-label]='"Close server monitor" | translate')
+        i.fas.fa-times(aria-hidden='true')
+
+.monitor-body
+    .monitor-controls
+        label.d-flex.align-items-center.gap-2
+            span(translate) Poll interval (seconds)
+            input.form-control.form-control-sm(
+                #interval,
+                type='number',
+                min='2',
+                max='60',
+                step='1',
+                [value]='intervalSeconds',
+                (change)='changeInterval(interval.value); interval.value = intervalSeconds.toString()'
+            )
+        button.btn.btn-secondary.btn-sm(type='button', (click)='togglePause()', [disabled]='!metrics')
+            | {{ (paused ? 'Resume sampling' : 'Pause sampling') | translate }}
+        small.monitor-note
+            span(translate) Stale after
+            |  {{ staleSeconds }} s
+
+    .metric-grid
+        section.metric
+            h3.h6(translate) CPU usage
+            ng-container(*ngIf='sample?.cpu as cpu')
+                .metric-value(*ngIf='cpu.status === "ok"') {{ cpu.value.busyPercent | number:"1.0-1" }}%
+                p.mb-1(*ngIf='cpu.status !== "ok"') {{ statusLabel(cpu.status, $any(cpu).reason) | translate }}
+            ng-container(*ngTemplateOutlet='sampleNote')
+        section.metric
+            h3.h6(translate) Memory used / total
+            ng-container(*ngIf='sample?.memory as memory')
+                .metric-value(*ngIf='memory.status === "ok"') {{ memory.value.usedBytes | filesize }} / {{ memory.value.totalBytes | filesize }}
+                p.mb-1(*ngIf='memory.status !== "ok"') {{ statusLabel(memory.status, $any(memory).reason) | translate }}
+            ng-container(*ngTemplateOutlet='sampleNote')
+        section.metric.disk
+            h3.h6(translate) Disk throughput
+            ng-container(*ngIf='sample?.disk as disk')
+                .table-responsive(*ngIf='disk.status === "ok"')
+                    table.table.table-sm.mb-1
+                        thead
+                            tr
+                                th(scope='col', translate) Device
+                                th.text-end(scope='col', translate) Read (B/s)
+                                th.text-end(scope='col', translate) Write (B/s)
+                        tbody
+                            tr(*ngFor='let device of diskRows(disk.value)')
+                                th.metric-value(scope='row') {{ device.name | translate }}
+                                td.text-end.metric-value {{ device.readBytesPerSecond | number:"1.0-1" }}
+                                td.text-end.metric-value {{ device.writeBytesPerSecond | number:"1.0-1" }}
+                p.mb-1(*ngIf='disk.status !== "ok"') {{ statusLabel(disk.status, $any(disk).reason) | translate }}
+            ng-container(*ngTemplateOutlet='sampleNote')
+
+    ng-template(#sampleNote)
+        small.monitor-note
+            span(*ngIf='sample as snapshot')
+                span(translate) Sampled
+                |  {{ snapshot.collectedAtMs | date:"medium" }}
+            span(*ngIf='stale')  · {{ 'Stale' | translate }}
+            span(*ngIf='!sample && !sampleError') {{ (!metrics ? 'Disconnected' : paused ? 'Paused' : 'Waiting for a sample') | translate }}
+        p.mb-0(*ngIf='sampleError') {{ statusLabel(sampleError) | translate }}
+
+    section.diagnostics
+        h3.h6(translate) Network diagnostics
+        p.mb-2
+            span(translate) Server → target
+            |  ·
+            bdi {{ source }}
+        .monitor-controls
+            label.d-flex.align-items-center.gap-2
+                span(translate) Target
+                input.form-control.form-control-sm(
+                    type='text',
+                    spellcheck='false',
+                    autocomplete='off',
+                    maxlength='253',
+                    [(ngModel)]='target',
+                    [disabled]='!!diagnosticKind && !diagnostic',
+                    [attr.aria-invalid]='target !== "" && !validTarget'
+                )
+            button.btn.btn-secondary.btn-sm(type='button', (click)='runDiagnostic("ping")', [disabled]='!connectedAndVisible || !validTarget || (!!diagnosticKind && !diagnostic)', translate) Ping
+            button.btn.btn-secondary.btn-sm(type='button', (click)='runDiagnostic("traceroute")', [disabled]='!connectedAndVisible || !validTarget || (!!diagnosticKind && !diagnostic)', translate) Traceroute
+            button.btn.btn-link.btn-sm(type='button', *ngIf='diagnosticKind && !diagnostic', (click)='cancelDiagnostic()', [disabled]='cancelling', translate) Cancel
+        small.monitor-note(*ngIf='!target || validTarget', translate) Ping sends one probe. Traceroute runs for up to 20 hops or 30 seconds.
+        small.monitor-note(*ngIf='target && !validTarget', translate) Enter a hostname or an IP address.
+        .diagnostic-result(*ngIf='diagnosticKind', role='status')
+            p.mb-1
+                bdi.metric-value {{ source }} → {{ diagnosticTarget }}
+                |  · {{ diagnostic?.result?.tool || diagnosticKind }}
+                small.ms-2(*ngIf='diagnosticAt') {{ diagnosticAt | date:"medium" }}
+            p.mb-0(*ngIf='!diagnostic') {{ (cancelling ? 'Cancelling…' : 'Running…') | translate }}
+            ng-container(*ngIf='diagnostic as operation')
+                ng-container(*ngIf='operation.kind === "ping"')
+                    ng-container(*ngIf='operation.result.status === "reply"')
+                        dl.ping-values.mb-0
+                            dt(translate) Round-trip time
+                            dd.metric-value {{ operation.result.rttComparison === '<' ? '<' : '' }}{{ operation.result.rttMs }} ms
+                            dt(translate) Observed loss (one probe)
+                            dd.metric-value 0%
+                    ng-container(*ngIf='operation.result.status === "no-reply"')
+                        dl.ping-values.mb-0
+                            dt(translate) Observed loss (one probe)
+                            dd.metric-value 100%
+                        p.mb-0 {{ statusLabel(operation.result.status) | translate }}
+                    p.mb-0(*ngIf='operation.result.status !== "reply" && operation.result.status !== "no-reply"') {{ statusLabel(operation.result.status) | translate }}
+                ng-container(*ngIf='operation.kind === "traceroute"')
+                    .table-responsive(*ngIf='operation.result.status === "ok"')
+                        table.table.table-sm.mb-0
+                            thead
+                                tr
+                                    th(scope='col', translate) Hop
+                                    th(scope='col', translate) Address
+                                    th(scope='col', translate) Round-trip time
+                            tbody
+                                tr(*ngFor='let hop of operation.result.hops')
+                                    th.metric-value(scope='row') {{ hop.hop }}
+                                    td.metric-value {{ hop.address || '—' }} {{ hop.annotation }}
+                                    td(*ngIf='hop.rttMs === null', translate) No reply at hop
+                                    td.metric-value(*ngIf='hop.rttMs !== null') {{ hop.rttMs }} ms
+                    p.mb-0(*ngIf='operation.result.status !== "ok"') {{ statusLabel(operation.result.status) | translate }}

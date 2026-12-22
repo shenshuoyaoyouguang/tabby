@@ -1,6 +1,6 @@
 import { NgModule } from '@angular/core'
 import { CommonModule } from '@angular/common'
-import { ConfigProvider, HostAppService, HostWindowService, LogService, PlatformService, UpdaterService } from 'tabby-core'
+import { ConfigProvider, HostAppService, HostWindowService, LogService, PlatformService, SFTP_LOCAL_FILES_PROVIDER, UpdaterService } from 'tabby-core'
 
 import { WebPlatformService } from './platform'
 import { ConsoleLogService } from './services/log.service'
@@ -9,6 +9,7 @@ import { WebHostWindow } from './services/hostWindow.service'
 import { WebHostApp } from './services/hostApp.service'
 import { MessageBoxModalComponent } from './components/messageBoxModal.component'
 import { WebConfigProvider } from './config'
+import { WebSftpLocalFiles } from './services/sftpLocalFiles.service'
 
 import './styles.scss'
 
@@ -23,6 +24,7 @@ import './styles.scss'
         { provide: HostWindowService, useClass: WebHostWindow },
         { provide: HostAppService, useClass: WebHostApp },
         { provide: ConfigProvider, useClass: WebConfigProvider, multi: true },
+        { provide: SFTP_LOCAL_FILES_PROVIDER, useClass: WebSftpLocalFiles },
     ],
     declarations: [
         MessageBoxModalComponent,

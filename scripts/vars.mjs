@@ -10,12 +10,27 @@ const __dirname = url.fileURLToPath(new URL('.', import.meta.url))
 
 const electronInfo = JSON.parse(fs.readFileSync(path.resolve(__dirname, '../node_modules/electron/package.json')))
 
-export let version = childProcess.execSync('git describe --tags', { encoding:'utf-8' })
-version = version.substring(1).trim()
-version = version.replace('-', '-c')
+let describedVersion
+try {
+    describedVersion = childProcess.execSync('git describe --tags', { encoding: 'utf-8' }).trim()
+} catch {
+    // Canonical upstream CI can run without tags. Use the checked-in package
+    // version so dependency installation and validation jobs remain usable.
+    console.warn('No reachable Git tag found. Falling back to tabby-core/package.json version.')
+}
 
-if (version.includes('-c')) {
-    version = semver.inc(version, 'prepatch').replace('-0', `-nightly.${process.env.REV ?? 0}`)
+export let version
+if (describedVersion) {
+    version = describedVersion.substring(1).trim().replace('-', '-c')
+    if (version.includes('-c')) {
+        version = semver.inc(version, 'prepatch').replace('-0', `-nightly.${process.env.REV ?? 0}`)
+    }
+} else {
+    const packageJson = JSON.parse(fs.readFileSync(path.resolve(__dirname, '../tabby-core/package.json'), 'utf-8'))
+    if (typeof packageJson.version !== 'string' || !packageJson.version) {
+        throw new Error('Cannot determine version: no Git tag or tabby-core package version is available.')
+    }
+    version = packageJson.version
 }
 
 export const builtinPlugins = [

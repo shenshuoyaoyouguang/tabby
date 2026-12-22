@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { setImmediate } from 'node:timers/promises'
+import { setImmediate, setTimeout as delay } from 'node:timers/promises'
 import { test } from 'node:test'
+import { Subject } from 'rxjs'
 import ts from 'typescript'
 
 const require = createRequire(import.meta.url)
@@ -15,14 +16,66 @@ function load (file, dependencies) {
     return module.exports
 }
 const middleware = load('../../tabby-terminal/src/api/middleware.ts', name => name === 'tabby-core' ? {} : require(name))
+const { TerminalDecorator } = load('../../tabby-terminal/src/api/decorator.ts', require)
+class XTermFrontend {}
+class SSHTabComponent {
+    frontend = new XTermFrontend()
+    sessionChanged$ = new Subject()
+    session = { middleware: [] }
+}
 const matcher = load('../src/promptMatcher.ts', require)
-const { AutoSudoPasswordMiddleware } = load('../src/decorator.ts', name => {
+const { AutoSudoPasswordMiddleware, AutoSudoPasswordDecorator } = load('../src/decorator.ts', name => {
     if (name === '@angular/core') return { Injectable: () => value => value }
-    if (name === 'tabby-terminal') return { ...middleware, TerminalDecorator: class {} }
-    if (name === 'tabby-ssh') return {}
+    if (name === 'tabby-terminal') return { ...middleware, TerminalDecorator, XTermFrontend }
+    if (name === 'tabby-ssh') return { SSHTabComponent }
     if (name === './promptMatcher') return matcher
     return require(name)
 })
+const { ZModemDecorator } = load('../../tabby-terminal/src/features/zmodem.ts', name => {
+    if (name === '@angular/core') return {
+        Injectable: () => value => value,
+        inject: () => ({ runInContext: fn => fn(), create: () => ({}) }),
+    }
+    if (name === '../api/decorator') return { TerminalDecorator }
+    if (name === '../api/middleware') return middleware
+    if (name === 'tabby-core') return {}
+    if (name === 'zmodem.js') return { Sentry: class {} }
+    return require(name)
+})
+
+for (const Decorator of [AutoSudoPasswordDecorator, ZModemDecorator]) {
+    test(`${Decorator.name} 多次归还时复用原中间件，切换新会话时重新挂载`, async () => {
+        const tab = new SSHTabComponent()
+        const decorator = new Decorator()
+        decorator.attach(tab)
+        await delay(0)
+        assert.equal(tab.session.middleware.length, 1)
+        const original = tab.session.middleware[0]
+        for (let i = 0; i < 2; i++) {
+            decorator.detach(tab)
+            decorator.attach(tab)
+            await delay(0)
+            assert.equal(tab.session.middleware.length, 1)
+            assert.equal(tab.session.middleware[0], original)
+        }
+        tab.session = { middleware: [] }
+        tab.sessionChanged$.next(tab.session)
+        assert.equal(tab.session.middleware.length, 1)
+        assert.notEqual(tab.session.middleware[0], original)
+        decorator.detach(tab)
+        assert.equal(tab.sessionChanged$.observed, false)
+    })
+
+    test(`${Decorator.name} 延时挂载前已分离时不再插入或订阅`, async () => {
+        const tab = new SSHTabComponent()
+        const decorator = new Decorator()
+        decorator.attach(tab)
+        decorator.detach(tab)
+        await delay(0)
+        assert.equal(tab.session.middleware.length, 0)
+        assert.equal(tab.sessionChanged$.observed, false)
+    })
+}
 
 for (const interaction of ['input', 'output', 'close']) {
     test(`does not offer a late password after ${interaction}`, async () => {

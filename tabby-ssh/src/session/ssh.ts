@@ -8,11 +8,12 @@ import { Injector } from '@angular/core'
 import { NgbModal } from '@ng-bootstrap/ng-bootstrap'
 import { ConfigService, FileProvidersService, NotificationsService, PromptModalComponent, LogService, Logger, TranslateService, Platform, HostAppService } from 'tabby-core'
 import { Socket } from 'net'
-import { Subject, Observable } from 'rxjs'
+import { Subject, Observable, shareReplay, take } from 'rxjs'
 import { HostKeyPromptModalComponent } from '../components/hostKeyPromptModal.component'
 import { PasswordStorageService } from '../services/passwordStorage.service'
 import { SSHKnownHostsService } from '../services/sshKnownHosts.service'
 import { SFTPSession } from './sftp'
+import { SFTPCoordinator, SFTPOperationOptions } from './sftpCoordinator'
 import { SSHAlgorithmType, SSHProfile, AutoPrivateKeyLocator, PortForwardType } from '../api'
 import { ForwardedPort } from './forwards'
 import { X11Socket } from './x11'
@@ -101,6 +102,10 @@ export class SSHSession {
     shell?: russh.Channel
     ssh: russh.SSHClient|russh.AuthenticatedSSHClient
     sftp?: russh.SFTP
+    readonly sftpCoordinator = new SFTPCoordinator()
+    private sftpOpenPromise?: Promise<russh.SFTP>
+    private destroyPromise?: Promise<void>
+    private readonly utilityOwner = {}
     forwardedPorts: ForwardedPort[] = []
     jumpChannel: russh.NewChannel|null = null
     savedPassword?: string
@@ -370,14 +375,52 @@ export class SSHSession {
         return null
     }
 
-    async openSFTP (): Promise<SFTPSession> {
-        if (!(this.ssh instanceof russh.AuthenticatedSSHClient)) {
-            throw new Error('Cannot open SFTP session before auth')
+    async openSFTP (owner: object = {}): Promise<SFTPSession> {
+        // An invalidation may start after `whenReady()` has registered its
+        // continuation but before this method resumes. Retry against the new
+        // generation so this opener never races the old generation's cleanup.
+        while (true) {
+            const generation = this.sftpCoordinator.generation
+            await this.sftpCoordinator.whenReady()
+            if (generation === this.sftpCoordinator.generation) {
+                break
+            }
         }
-        if (!this.sftp) {
-            this.sftp = await this.ssh.activateSFTP(await this.ssh.openSessionChannel())
+        if (this.destroyed || !(this.ssh instanceof russh.AuthenticatedSSHClient)) {
+            throw new Error('Cannot open SFTP session before auth or after destruction')
         }
-        return new SFTPSession(this.sftp, this.injector)
+        if (!this.sftpOpenPromise) {
+            const client = this.ssh
+            const generation = this.sftpCoordinator.generation
+            const opening = (async () => {
+                const sftp = await client.activateSFTP(await client.openSessionChannel())
+                if (this.destroyed || generation !== this.sftpCoordinator.generation) {
+                    await sftp.close()
+                    throw new Error('SFTP session became stale while opening')
+                }
+                this.sftp = sftp
+                sftp.closed$.pipe(take(1)).subscribe(() => {
+                    if (this.sftp === sftp) {
+                        this.sftp = undefined
+                        this.sftpOpenPromise = undefined
+                        void this.sftpCoordinator.invalidate().catch(error => this.logger.error('SFTP cleanup failed', error))
+                    }
+                })
+                return sftp
+            })()
+            this.sftpOpenPromise = opening
+            void opening.catch(() => {
+                if (this.sftpOpenPromise === opening) {
+                    this.sftpOpenPromise = undefined
+                }
+            })
+        }
+        const sftp = await this.sftpOpenPromise
+        // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition
+        if (this.destroyed || this.sftp !== sftp) {
+            throw new Error('SSH session was destroyed or SFTP became stale')
+        }
+        return new SFTPSession(sftp, this.injector, this.sftpCoordinator, owner)
     }
 
     async start (): Promise<void> {
@@ -877,26 +920,35 @@ export class SSHSession {
         this.logger.info(`Stopped forwarding ${fw}`)
     }
 
-    async destroy (): Promise<void> {
-        if (this.destroyed) {
-            return
+    destroy (): Promise<void> {
+        if (this.destroyPromise) {
+            return this.destroyPromise
         }
-        // Shells and jump sessions can re-enter teardown from willDestroy.
+        // Publish the promise before willDestroy can re-enter teardown.
         this.destroyed = true
         this.open = false
-        this.logger.info('Destroying')
-        this.willDestroy.next()
-        this.willDestroy.complete()
-        this.serviceMessage.complete()
-        // `ssh` is only assigned once start() has connected
-        // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition
-        if (!this.previouslyDisconnected && this.ssh) {
-            try {
-                await this.ssh.disconnect()
-            } catch (error) {
+        this.destroyPromise = Promise.resolve().then(async () => {
+            const cleanup = this.sftpCoordinator.invalidate()
+            const sftpClose = this.sftp?.close()
+            const opening = this.sftpOpenPromise?.catch(() => undefined)
+            this.logger.info('Destroying')
+            this.willDestroy.next()
+            this.willDestroy.complete()
+            this.serviceMessage.complete()
+            // Disconnect also unblocks native requests which cannot individually be aborted.
+            // `ssh` is only assigned once start() has connected.
+            // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition
+            const disconnect = !this.previouslyDisconnected && this.ssh ? this.ssh.disconnect().catch(error => {
                 this.logger.error('Could not disconnect SSH session', error)
+            }) : undefined
+            const results = await Promise.allSettled([cleanup, sftpClose, opening, disconnect])
+            for (const result of results) {
+                if (result.status === 'rejected') {
+                    this.logger.error('Could not clean up SSH operation', result.reason)
+                }
             }
-        }
+        })
+        return this.destroyPromise
     }
 
     async openShellChannel (options: SSHShellChannelOptions): Promise<russh.Channel> {
@@ -924,13 +976,75 @@ export class SSHSession {
      * Open a session channel and run a single command, without a PTY.
      * Useful for clients that need to run a command without starting a shell.
      */
-    async openExecChannel (command: string): Promise<russh.Channel> {
-        if (!(this.ssh instanceof russh.AuthenticatedSSHClient)) {
-            throw new Error('Cannot open an exec channel before auth')
+    async openExecChannel (command: string, options?: SFTPOperationOptions & { onChannel?: (channel: russh.Channel) => void }): Promise<russh.Channel> {
+        if (this.destroyed || !(this.ssh instanceof russh.AuthenticatedSSHClient)) {
+            throw new Error('Cannot open an exec channel before auth or after destruction')
         }
-        const ch = await this.ssh.activateChannel(await this.ssh.openSessionChannel())
-        await ch.requestExec(command)
-        return ch
+        const operation = await this.sftpCoordinator.acquire('exec', options ?? {
+            owner: this.utilityOwner, generation: this.sftpCoordinator.generation,
+        })
+        try {
+            operation.check()
+            const ch = await this.ssh.activateChannel(await this.ssh.openSessionChannel())
+            let remoteClosed = false
+            let handedOff = false
+            const release = () => { void operation.release().catch(error => this.logger.error('Exec cleanup failed', error)) }
+            const finish = () => {
+                if (handedOff) {
+                    release()
+                }
+            }
+            // russh can flush a buffered close when the first subscriber attaches.
+            // Preserve that event for the caller even if the command closes before returning.
+            const closed$ = ch.closed$.pipe(take(1), shareReplay({ bufferSize: 1, refCount: true }))
+            const subscription = closed$.subscribe(() => {
+                remoteClosed = true
+                finish()
+            })
+            // The coordinator owns cleanup after invalidation, while metrics may
+            // also request a close on its abort signal. Share one close promise
+            // so the native channel sees at most one close request.
+            const nativeClose = ch.close.bind(ch)
+            let closePromise: Promise<void>|undefined = undefined
+            const closeChannel = (): Promise<void> => closePromise ??= Promise.resolve().then(async () => {
+                if (!remoteClosed) {
+                    await nativeClose()
+                }
+            })
+            operation.track(async () => {
+                try {
+                    await closeChannel()
+                } finally {
+                    subscription.unsubscribe()
+                    operation.signal.removeEventListener('abort', finish)
+                }
+            })
+            operation.signal.addEventListener('abort', finish, { once: true })
+            const callerChannel = new Proxy(ch, {
+                get (target, property) {
+                    if (property === 'closed$') { return closed$ }
+                    if (property === 'close') { return closeChannel }
+                    return Reflect.get(target, property, target)
+                },
+            })
+            options?.onChannel?.(callerChannel)
+            operation.check()
+            // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition
+            if (remoteClosed) {
+                throw new Error('Exec channel closed before the request was sent')
+            }
+            await ch.requestExec(command)
+            operation.check()
+            handedOff = true
+            // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition
+            if (remoteClosed) {
+                finish()
+            }
+            return callerChannel
+        } catch (error) {
+            await operation.release()
+            throw error
+        }
     }
 
     private setupSocketChannelEvents (channel: russh.Channel, socket: Socket, logPrefix: string): void {

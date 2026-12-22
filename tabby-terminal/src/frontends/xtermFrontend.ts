@@ -18,6 +18,7 @@ import { ImageAddon } from '@xterm/addon-image'
 import { BaseTerminalProfile } from '../api/interfaces'
 import { getXtermBackgroundColor } from '../helpers'
 import { generatePalette } from '../generatePalette'
+import { SelectionCopyState } from './selectionCopy'
 import { disposeWebglAddon } from './webglAddon'
 import './xterm.css'
 
@@ -101,7 +102,7 @@ export class XTermFrontend extends Frontend {
     private resizeHandler: () => void
     private configuredTheme: ITheme = {}
     private copyOnSelect = false
-    private preventNextOnSelectionChangeEvent = false
+    private selectionCopyState = new SelectionCopyState()
     private search = new SearchAddon()
     private searchState: SearchState = { resultCount: 0 }
     private fitAddon = new FitAddon()
@@ -192,11 +193,9 @@ export class XTermFrontend extends Frontend {
             this.title.next(title)
         })
         this.xterm.onSelectionChange(() => {
-            if (this.getSelection()) {
-                if (this.copyOnSelect && !this.preventNextOnSelectionChangeEvent) {
-                    this.copySelection()
-                }
-                this.preventNextOnSelectionChangeEvent = false
+            const shouldCopy = this.selectionCopyState.selectionChanged(!!this.getSelection())
+            if (this.copyOnSelect && shouldCopy) {
+                this.copySelection()
             }
         })
         this.xterm.onBell(() => {
@@ -803,21 +802,19 @@ export class XTermFrontend extends Frontend {
     }
 
     findNext (term: string, searchOptions?: SearchOptions): SearchState {
-        if (this.copyOnSelect) {
-            this.preventNextOnSelectionChangeEvent = true
-        }
         return this.wrapSearchResult(
-            this.search.findNext(term, this.getSearchOptions(searchOptions)),
+            this.suppressSelectionCopy(() => this.search.findNext(term, this.getSearchOptions(searchOptions))),
         )
     }
 
     findPrevious (term: string, searchOptions?: SearchOptions): SearchState {
-        if (this.copyOnSelect) {
-            this.preventNextOnSelectionChangeEvent = true
-        }
         return this.wrapSearchResult(
-            this.search.findPrevious(term, this.getSearchOptions(searchOptions)),
+            this.suppressSelectionCopy(() => this.search.findPrevious(term, this.getSearchOptions(searchOptions))),
         )
+    }
+
+    private suppressSelectionCopy<T> (action: () => T): T {
+        return this.copyOnSelect ? this.selectionCopyState.withSuppressedSelectionChanges(action) : action()
     }
 
     cancelSearch (): void {
@@ -830,6 +827,15 @@ export class XTermFrontend extends Frontend {
             excludeAltBuffer: true,
             excludeModes: true,
             scrollback: 1000,
+        })
+    }
+
+    async saveStateForHandoff (): Promise<string> {
+        await new Promise<void>(resolve => this.xterm.write('', resolve))
+        return this.serializeAddon.serialize({
+            excludeAltBuffer: false,
+            excludeModes: false,
+            scrollback: this.xterm.options.scrollback,
         })
     }
 

@@ -14,6 +14,7 @@ import { CommandService } from '../services/commands.service'
 
 import { BaseTabComponent } from './baseTab.component'
 import { SafeModeModalComponent } from './safeModeModal.component'
+import { tabDropIndex } from './tabDropIndex'
 import { TabBodyComponent } from './tabBody.component'
 import { SplitTabComponent } from './splitTab.component'
 import { AppService, Command, CommandLocation, FileTransfer, HostWindowService, PlatformService } from '../api'
@@ -73,6 +74,7 @@ export class AppRootComponent {
     @ViewChildren(TabBodyComponent) tabBodies: TabBodyComponent[]
     @ViewChild('activeTransfersDropdown') activeTransfersDropdown: NgbDropdown
     unsortedTabs: BaseTabComponent[] = []
+    incomingTabIndex: number|null = null
     updatesAvailable = false
     activeTransfers: FileTransfer[] = []
     private logger: Logger
@@ -123,6 +125,10 @@ export class AppRootComponent {
         if (window['safeModeReason']) {
             ngbModal.open(SafeModeModalComponent)
         }
+
+        this.hostApp.tabDragOver$.subscribe(point => {
+            this.incomingTabIndex = point && tabDropIndex(point.x, point.y)
+        })
 
         this.app.tabOpened$.subscribe(tab => {
             this.unsortedTabs.push(tab)
@@ -204,14 +210,23 @@ export class AppRootComponent {
     }
 
     onTabsReordered (event: CdkDragDrop<BaseTabComponent[]>) {
-        const tab: BaseTabComponent = event.item.data
-        if (!this.app.tabs.includes(tab)) {
-            if (tab.parent instanceof SplitTabComponent) {
-                tab.parent.removeTab(tab)
-                this.app.wrapAndAddTab(tab)
-            }
+        if (this.app.consumedTabDrops.has(event.event)) {
+            return
         }
-        this.app.moveTabToIndex(tab, event.currentIndex)
+        // CDK keeps the last list active even when released outside the tab list.
+        // Recompute the position from the pointer for releases over the rest of the tab bar.
+        const targetIndex = event.isPointerOverContainer ? event.currentIndex :
+            tabDropIndex(event.dropPoint.x, event.dropPoint.y)
+        if (targetIndex === null) {
+            return
+        }
+        const tab: BaseTabComponent = event.item.data
+        const parent = tab.parent
+        if (parent instanceof SplitTabComponent && parent.getAllTabs().length > 1) {
+            this.app.wrapAndAddTab(tab, targetIndex)
+        } else {
+            this.app.moveTabToIndex(parent ?? tab, targetIndex)
+        }
     }
 
     onTransfersChange () {

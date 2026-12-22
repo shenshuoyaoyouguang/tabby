@@ -7,6 +7,78 @@
         display: flex;
         align-items: center;
         flex: none;
+        flex-wrap: wrap;
+    }
+
+    .sftp-workspace-tabs {
+        align-items: center;
+        border-bottom: 1px solid rgba(white, .12);
+        display: flex;
+        flex: none;
+        gap: 1.25rem;
+        padding: 0 20px;
+    }
+
+    .sftp-workspace-tab {
+        background: transparent;
+        border: 0;
+        border-bottom: 2px solid transparent;
+        color: var(--bs-secondary-color, rgba(white, .65));
+        font-size: .8125rem;
+        padding: .7rem .15rem .6rem;
+
+        &:hover, &.active {
+            color: var(--bs-body-color, white);
+        }
+
+        &.active {
+            border-bottom-color: var(--bs-primary, #5b9dff);
+        }
+    }
+
+    > ssh-monitor-panel.embedded-module,
+    > ssh-sync-panel.embedded-module {
+        bottom: auto;
+        flex: 1 1 0;
+        height: auto;
+        min-height: 0;
+        position: relative;
+        width: 100%;
+        z-index: auto;
+    }
+
+    .workspace-unavailable {
+        color: var(--bs-secondary-color, rgba(white, .65));
+        padding: 1rem 1.25rem;
+    }
+
+    > .directory-status {
+        align-items: center;
+        display: flex;
+        flex: none;
+        flex-wrap: wrap;
+        font-size: .8125rem;
+        gap: .375rem .75rem;
+        min-height: 2.25rem;
+        padding: .25rem 20px;
+
+        .form-check {
+            margin: 0;
+        }
+    }
+
+    .poll-interval {
+        align-items: center;
+        display: flex;
+        gap: .375rem;
+
+        input {
+            width: 4.25rem;
+        }
+    }
+
+    .last-refresh {
+        font-family: 'Cascadia Code', 'SFMono-Regular', Consolas, monospace;
     }
 
     > .filter-bar {
@@ -39,7 +111,28 @@
         }
     }
 
+    .file-name {
+        color: inherit;
+        min-width: 0;
+        overflow: hidden;
+        padding: 0;
+        text-align: start;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+
+        &:hover, &:focus-visible {
+            text-decoration: underline !important;
+        }
+    }
+
+    .file-download {
+        flex: 0 0 auto;
+        margin-inline-start: .5rem;
+    }
+
     .mode, .size, .date {
+        flex: 0 1 auto;
+        min-width: 0;
         font-family: monospace;
         opacity: .5;
         font-size: 12px;
@@ -53,6 +146,9 @@
 
     .date {
         width: 200px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
     }
 }
 
