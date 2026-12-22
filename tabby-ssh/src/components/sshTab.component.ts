@@ -177,7 +177,7 @@ export class SSHTabComponent extends ConnectableTerminalTabComponent<SSHProfile>
         if (!this.sessionOwnerContext.isCurrent(generation)) {
             // A fresh session created for a stale generation is not owned by another tab.
             // Do not leave it in the multiplexer after setup has completed.
-            if (!reusedSession) {
+            if (sshSession !== reusedSession) {
                 await sshSession.destroy().catch(() => undefined)
             }
             return
@@ -213,6 +213,7 @@ export class SSHTabComponent extends ConnectableTerminalTabComponent<SSHProfile>
         if (this.session === session && session.open && sshSession.open && this.sessionOwnerContext.isCurrent(generation)) {
             this.sessionOwnerContext.activateGeneration(generation)
             const signal = resolveSftpLocalGeneration(generation).signal
+            const syncSftpOwner = {}
             let remotePromise: ReturnType<SSHSession['openSFTP']>|undefined = undefined
             let remoteGeneration = sshSession.sftpCoordinator.generation
             this.syncContext = {
@@ -226,7 +227,7 @@ export class SSHTabComponent extends ConnectableTerminalTabComponent<SSHProfile>
                     if (remotePromise && (!sshSession.sftp || remoteGeneration !== sshSession.sftpCoordinator.generation)) {
                         remotePromise = undefined
                     }
-                    remotePromise ??= sshSession.openSFTP(this)
+                    remotePromise ??= sshSession.openSFTP(syncSftpOwner)
                     remoteGeneration = sshSession.sftpCoordinator.generation
                     const sftp = await remotePromise
                     if (signal.aborted || !this.sessionOwnerContext.isCurrent(generation)) {

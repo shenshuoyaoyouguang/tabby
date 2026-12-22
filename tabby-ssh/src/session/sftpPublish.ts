@@ -46,15 +46,26 @@ export async function publishNewFile (
     }
     check()
     // Atomic creation, not a preceding stat, must decide whether the target exists.
-    const created = target.kind === 'exclusiveCreate'
-        ? { path, handle: await target.createExclusive(path).catch(error => {
-            if (error instanceof NewFilePublishError && error.code === 'conflict') {
+    const created = await (async (): Promise<{ path: string, handle: NewFileHandle }> => {
+        try {
+            return target.kind === 'exclusiveCreate'
+                ? { path, handle: await target.createExclusive(path).catch(error => {
+                    if (error instanceof NewFilePublishError && error.code === 'conflict') {
+                        throw error
+                    }
+                    // A lost reply can leave an empty file even when no handle was returned.
+                    throw new NewFilePublishError('publication-unconfirmed', `${error}. Check ${path}; creation was not confirmed.`, path)
+                }) }
+                : await target.createTemporary(posixPath.dirname(path))
+        } catch (error) {
+            if (target.kind === 'exclusiveCreate') {
                 throw error
             }
-            // A lost reply can leave an empty file even when no handle was returned.
-            throw new NewFilePublishError('publication-unconfirmed', `${error}. Check ${path}; creation was not confirmed.`, path)
-        }) }
-        : await target.createTemporary(posixPath.dirname(path))
+            // A lost reply can leave a temporary file at an unknown path, so there
+            // is no safe cleanup or recovery path to report.
+            throw new NewFilePublishError('publication-unconfirmed', `${error}. Temporary creation was not confirmed.`)
+        }
+    })()
     let closed = false
     let renaming = false
     try {
@@ -74,7 +85,6 @@ export async function publishNewFile (
         if (target.kind === 'atomicNoReplaceRename') {
             renaming = true
             await target.renameNoReplace(created.path, path)
-            check()
         }
     } catch (error) {
         if (!closed) {
@@ -99,45 +109,67 @@ export async function publishUpload (
     path: string,
     backupPath: string,
     warn: (...args: unknown[]) => void = () => null,
+    check: () => void = () => undefined,
 ): Promise<void> {
+    const checked = async <T>(operation: () => Promise<T>): Promise<T> => {
+        check()
+        const result = await operation()
+        check()
+        return result
+    }
+    const inspect = async <T>(operation: () => Promise<T>): Promise<T|null> => {
+        try {
+            return await checked(operation)
+        } catch {
+            check()
+            return null
+        }
+    }
     try {
-        await fs.rename(tempPath, path)
+        await checked(() => fs.rename(tempPath, path))
         return
     } catch (e) {
+        check()
         // Most servers (OpenSSH included) refuse to rename over an existing file.
         // Only go on if that is clearly what happened: the destination is a file and the
         // upload is still where it was. Anything else - a lost reply after a rename that
         // did go through, a directory in the way, a dead connection - stops here.
-        const [existing, temp] = await Promise.all([
-            fs.stat(path).catch(() => null),
-            fs.stat(tempPath).catch(() => null),
-        ])
+        const existing = await inspect(() => fs.stat(path))
+        const temp = await inspect(() => fs.stat(tempPath))
         if (!existing || existing.isDirectory || !temp) {
             throw new Error(`Could not publish upload to ${path}. Check ${tempPath} for the uploaded file. ${e}`)
         }
     }
 
     try {
-        await fs.rename(path, backupPath)
+        await checked(() => fs.rename(path, backupPath))
     } catch (e) {
+        check()
         throw new Error(`Could not move ${path} aside, so it was not replaced. Check ${tempPath} for the upload (and ${backupPath} if ${path} is gone). ${e}`)
     }
     try {
-        await fs.rename(tempPath, path)
+        await checked(() => fs.rename(tempPath, path))
     } catch (e) {
+        check()
         // A second client may have created the destination, or the rename may have
         // succeeded before its reply was lost. Only restore the original when the
         // destination is known to be free; otherwise leave both recovery paths untouched.
-        const entries = await fs.readdir(posixPath.dirname(path)).catch(() => null)
+        const entries = await inspect(() => fs.readdir(posixPath.dirname(path)))
         if (entries && !entries.some(entry => entry.name === posixPath.basename(path))) {
             try {
-                await fs.rename(backupPath, path)
+                await checked(() => fs.rename(backupPath, path))
             } catch (restoreError) {
+                check()
                 throw new Error(`Could not replace or restore ${path}. Check ${backupPath} for the original and ${tempPath} for the upload. ${e}; ${restoreError}`)
             }
             throw new Error(`Could not replace ${path}. The original was restored. Check ${tempPath} for the upload. ${e}`)
         }
         throw new Error(`Could not confirm replacement of ${path}. Check ${backupPath} for the original and ${tempPath} for the upload. ${e}`)
     }
-    await fs.unlink(backupPath).catch(e => warn('Could not remove upload backup', backupPath, e))
+    try {
+        await checked(() => fs.unlink(backupPath))
+    } catch (e) {
+        check()
+        warn('Could not remove upload backup', backupPath, e)
+    }
 }

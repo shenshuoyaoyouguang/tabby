@@ -21,7 +21,8 @@ export interface SftpLocalWritableHandle {
     close: () => Promise<void>
 }
 
-export type SftpLocalFilesSupport = { supported: true } | { supported: false, reason: 'web-local-files-unsupported' }
+export type SftpLocalFilesSupport = { supported: true, exclusiveCreate?: boolean } |
+{ supported: false, reason: 'web-local-files-unsupported' }
 
 export interface SftpLocalFiles {
     capabilities: () => Promise<SftpLocalFilesSupport>

@@ -47,6 +47,8 @@ export class SSHSyncPanelComponent implements OnDestroy {
 
     @Input() set context (context: SSHSyncContext|null) {
         if (context === this.currentContext) { return }
+        const previousContext = this.currentContext
+        const previousGrant = this.grant
         this.currentContext?.signal.removeEventListener('abort', this.onInvalidated)
         this.engine?.pause()
         this.engine = undefined
@@ -66,15 +68,13 @@ export class SSHSyncPanelComponent implements OnDestroy {
             void this.checkLocalSupport(this.currentContext)
         }
         this.changeDetector.markForCheck()
+        if (previousContext && previousGrant && !previousContext.signal.aborted) {
+            void previousContext.local.revokeRoot(previousGrant.grantId).catch(() => undefined)
+        }
     }
 
     ngOnDestroy (): void {
-        const context = this.currentContext
-        const grant = this.grant
         this.context = null
-        if (context && !context.signal.aborted && grant) {
-            void context.local.revokeRoot(grant.grantId).catch(() => undefined)
-        }
     }
 
     @HostListener('keydown.escape', ['$event'])
@@ -105,7 +105,7 @@ export class SSHSyncPanelComponent implements OnDestroy {
     get canAuthorize (): boolean { return !this.unavailable && !this.busy && !this.grant }
     get canScan (): boolean { return !this.unavailable && !this.busy && !!this.grant && !!this.remoteRoot && !this.recoveryPath }
     get canPause (): boolean { return this.status === 'scanning' || this.status === 'running' }
-    get canCancel (): boolean { return this.canPause || (!this.busy && !!this.result?.complete) }
+    get canCancel (): boolean { return this.status === 'scanning' || (!this.busy && !!this.result?.complete) }
     get canSelect (): boolean {
         return !this.unavailable && !this.busy && this.status === 'dryRunReady' &&
             !this.writeRestriction && !!this.result?.complete
@@ -133,6 +133,42 @@ export class SSHSyncPanelComponent implements OnDestroy {
             case 'revoked': return _('Local authorization revoked')
             case 'error': return _('Sync failed')
             default: return _('Not started')
+        }
+    }
+
+    get errorText (): string {
+        switch (this.error) {
+            case 'invalid-path': return _('A path is invalid or outside the selected roots.')
+            case 'unknown-fingerprint': return _('The file could not be safely verified.')
+            case 'cancelled': return _('The sync operation was cancelled.')
+            case 'invalid-remote-root': return _('The remote root is invalid.')
+            case 'invalid-configuration': return _('The sync configuration is invalid.')
+            case 'invalid-budget': return _('The sync safety limits are invalid.')
+            case 'case-collision': return _('Files differ only by letter case and cannot be synced safely.')
+            case 'dry-run-required': return _('Run a new dry run before approving files.')
+            case 'two-way-execution-unsupported': return _('Two-way sync is preview only.')
+            case 'exclusive-create-unsupported': return _('This connection cannot safely create new files.')
+            case 'approved-replacement-unsupported': return _('Replacing existing files is unsupported.')
+            case 'invalid-root': return _('The selected root is invalid.')
+            case 'invalid-listing': return _('The directory listing could not be verified.')
+            case 'scan-budget-exceeded': return _('The scan exceeded its safety limit.')
+            case 'symlink-unsupported': return _('Symbolic links cannot be synced safely.')
+            case 'source-changed': return _('A source file changed during verification. Run a new dry run.')
+            case 'file-budget-exceeded': return _('A file exceeds the sync size limit.')
+            case 'strong-source-fingerprint-required': return _('The source file could not be safely verified.')
+            case 'target-exists': return _('A target file already exists. Run a new dry run before retrying.')
+            case 'incomplete-new-file': return _('A partial file may remain. Inspect the recovery path before retrying.')
+            case 'cleanup-required': return _('A partial file may need cleanup before retrying.')
+            case 'busy': return _('Another SFTP operation is in progress.')
+            case 'stale': return _('The SSH connection changed. Run a new dry run.')
+            case 'invalid-local-grant': return _('The local authorization is no longer valid.')
+            case 'local-capability-unsupported': return _('This platform does not support the requested safe file operation.')
+            case 'invalid-local-path': return _('A local path is invalid or unsafe.')
+            case 'local-race-or-permission-error': return _('A local file changed or could not be accessed safely.')
+            case 'local-budget-exceeded': return _('The local scan exceeded its safety limit.')
+            case 'local-file-exists': return _('A local target already exists. Run a new dry run before retrying.')
+            case 'local-operation-cancelled': return _('The local operation was cancelled.')
+            default: return this.error ? _('The sync operation could not be completed.') : ''
         }
     }
 
@@ -287,7 +323,14 @@ export class SSHSyncPanelComponent implements OnDestroy {
             case 'deleted-local':
             case 'deleted-remote': return _('Deletion is never automatic')
             case 'possible-rename': return _('Rename requires manual review')
-            case 'unsupported': return change.reason === 'opposite-direction' ? _('Outside the selected direction') : _('Folder creation is not supported')
+            case 'unsupported':
+                switch (change.reason) {
+                    case 'opposite-direction': return _('Outside the selected direction')
+                    case 'strong-source-fingerprint-required': return _('The source file exceeds the safe verification limit')
+                    case 'destination-parent-unavailable': return _('Destination folders must exist before copying')
+                    case 'local-capability-unsupported': return _('This platform cannot safely create files in the selected local folder')
+                    default: return _('Folder creation is not supported')
+                }
         }
     }
 

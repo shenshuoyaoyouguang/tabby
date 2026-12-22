@@ -24,3 +24,27 @@ test('最后一个分屏关闭时才释放共享端口，已关闭的分屏不�
         port2.close()
     }
 })
+
+test('会话端口实现 EventTarget 事件方法并保留会话过滤', async () => {
+    const { port1, port2 } = new MessageChannel()
+    const first = createSessionHandoffPort(port1 as unknown as MessagePort, 'first')
+    try {
+        const received = new Promise<MessageEvent>(resolve => first.addEventListener('message', resolve, { once: true }))
+        port2.postMessage({ sessionId: 'second', message: 'ignored' })
+        port2.postMessage({ sessionId: 'first', message: 'accepted' })
+        const event = await received
+        assert.equal(event.data, 'accepted')
+        assert.equal(event.target, first)
+
+        let dispatched = ''
+        const listener = (local: Event) => { dispatched = (local as MessageEvent).data }
+        first.addEventListener('message', listener)
+        first.dispatchEvent(new MessageEvent('message', { data: 'local' }))
+        first.removeEventListener('message', listener)
+        first.dispatchEvent(new MessageEvent('message', { data: 'removed' }))
+        assert.equal(dispatched, 'local')
+    } finally {
+        first.close()
+        port2.close()
+    }
+})

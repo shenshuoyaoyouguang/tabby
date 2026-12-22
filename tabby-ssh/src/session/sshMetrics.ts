@@ -124,7 +124,7 @@ export interface SSHUtilityOptions {
     disconnected$?: Observable<void>
 }
 
-type ExecFailure = 'cancelled'|'disconnected'|'timeout'|'output-budget-exceeded'|'exec-failed'|'cleanup-failed'|'malformed-output'
+type ExecFailure = 'cancelled'|'disconnected'|'timeout'|'output-budget-exceeded'|'exec-failed'|'cleanup-failed'|'malformed-output'|'busy'
 interface ExecMetadata { exitCode: number|null; stderr: string }
 type ExecError = ExecMetadata & { status: ExecFailure }
 type ExecResult = ExecError | { status: 'ok'; exitCode: number; stderr: string; stdout: string }
@@ -254,8 +254,8 @@ async function execute (
         void (async () => {
             try {
                 onChannel(await openChannel(command, { signal: abort.signal, onChannel }))
-            } catch {
-                stop('exec-failed')
+            } catch (error) {
+                stop(error instanceof Error && 'code' in error && error.code === 'busy' ? 'busy' : 'exec-failed')
             } finally {
                 opened = true
                 if (!channel) {

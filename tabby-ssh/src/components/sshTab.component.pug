@@ -68,6 +68,7 @@ sftp-panel.bg-dark(
 
 ssh-monitor-panel.bg-dark(
     *ngIf='monitorOpened',
+    [hidden]='!monitorVisible',
     [active]='monitorVisible',
     [metrics]='monitorMetrics',
     [source]='profile.options.host',

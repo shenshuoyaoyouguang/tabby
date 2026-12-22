@@ -84,11 +84,13 @@
     }
 
     .file-download {
+        flex: 0 0 auto;
         margin-inline-start: .5rem;
     }
 
     .mode, .size, .date {
-        flex: none;
+        flex: 0 1 auto;
+        min-width: 0;
         font-family: monospace;
         opacity: .5;
         font-size: 12px;
@@ -102,6 +104,9 @@
 
     .date {
         width: 200px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
     }
 }
 

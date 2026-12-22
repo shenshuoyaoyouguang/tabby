@@ -36,7 +36,8 @@ export class SettingsTabComponent extends BaseTabComponent {
     configDefaults: any
     configFile: string
     private savedConfigFile: string
-    private pendingConfigWrites = 0
+    private pendingConfigWrites = new Set<Promise<void>>()
+    private configWriteQueue: Promise<void> = Promise.resolve()
     isShellIntegrationInstalled = false
     checkingForUpdate = false
     updateAvailable = false
@@ -67,7 +68,7 @@ export class SettingsTabComponent extends BaseTabComponent {
 
         const onConfigChange = () => {
             // writeRaw 在重载前也会发出变更通知，期间保留编辑器和已保存的基准文本。
-            if (!this.pendingConfigWrites) {
+            if (!this.pendingConfigWrites.size) {
                 this.syncConfigFile(this.savedConfigFile)
             }
             this.padWindowControls = hostApp.platform === Platform.macOS
@@ -112,12 +113,17 @@ export class SettingsTabComponent extends BaseTabComponent {
             return
         }
         const draft = this.configFile
-        this.pendingConfigWrites++
-        try {
+        const persist = async () => {
             await this.config.writeRaw(draft)
             this.syncConfigFile(draft)
+        }
+        const write = this.pendingConfigWrites.size ? this.configWriteQueue.then(persist) : persist()
+        this.configWriteQueue = write.catch(() => undefined)
+        this.pendingConfigWrites.add(write)
+        try {
+            await write
         } finally {
-            this.pendingConfigWrites--
+            this.pendingConfigWrites.delete(write)
         }
     }
 
@@ -148,11 +154,17 @@ export class SettingsTabComponent extends BaseTabComponent {
     }
 
     async getHandoffToken (): Promise<SettingsHandoffToken> {
+        // A destination must receive the post-write baseline. Waiting for the
+        // serialized queue also prevents an older in-flight write from landing
+        // after the destination has taken ownership of the draft.
+        while (this.pendingConfigWrites.size) {
+            await Promise.allSettled([...this.pendingConfigWrites])
+        }
         return {
             type: 'settings-handoff',
             activeTab: this.activeTab,
             showConfigDefaults: this.showConfigDefaults,
-            configFile: this.pendingConfigWrites || this.configFile !== this.savedConfigFile ? this.configFile : undefined,
+            configFile: this.configFile !== this.savedConfigFile ? this.configFile : undefined,
         }
     }
 

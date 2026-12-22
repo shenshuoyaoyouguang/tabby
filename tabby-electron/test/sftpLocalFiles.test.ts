@@ -8,6 +8,7 @@ import {
     SFTP_LOCAL_FILES_PROVIDER, SFTP_LOCAL_OPERATION_CONTEXT_PROVIDER, SftpLocalFiles,
     SftpLocalFilesProvider, SftpLocalGeneration, SftpLocalOperationContext, SftpLocalRootGrant,
 } from 'tabby-core'
+import { ElectronSftpLocalFiles } from '../src/services/sftpLocalFiles.service'
 import { ElectronSftpLocalFilesRegistry } from '../src/services/sftpLocalFilesRegistry.ts'
 
 function windowInjector (files: SftpLocalFilesProvider): Injector {
@@ -66,7 +67,7 @@ async function denyAll (files: SftpLocalFiles, grant: SftpLocalRootGrant, code: 
     await Promise.all(requests(files, grant).map(result => assert.rejects(result, { code })))
 }
 
-test('grant request metadata neither substitutes the selected root nor enables replacement', async t => {
+test('grant request metadata neither substitutes the selected root nor enables replacement or creation', async t => {
     const { operations, grant, root, outside, touches } = await fixture(t)
     const substituted = { ...grant, root: outside, canonicalRoot: outside, capabilities: ['replace'], ownerId: 'other', generation: 99 }
     assert.deepEqual(Object.keys(grant), ['grantId'])
@@ -76,12 +77,12 @@ test('grant request metadata neither substitutes the selected root nor enables r
     assert.deepEqual((await operations.enumerate(substituted, '', { maxEntries: 4 })).map(entry => entry.relative), ['file'])
     assert.equal((await operations.lstat(substituted, 'file')).size, 12)
     assert.equal(Buffer.from(await operations.readBounded(substituted, 'file', 12)).toString(), 'allowed-data')
-    const newFile = await operations.createExclusive(substituted, 'new')
-    await newFile.write(Buffer.from('new data'))
-    await newFile.close()
-    assert.equal(await fs.readFile(path.join(root, 'new'), 'utf8'), 'new data')
+    touches.length = 0
+    assert.deepEqual(await operations.capabilities(), { supported: true, exclusiveCreate: false })
+    await assert.rejects(operations.createExclusive(substituted, 'new'), { code: 'local-capability-unsupported' })
+    assert.deepEqual(touches, [])
+    await assert.rejects(fs.access(path.join(root, 'new')), { code: 'ENOENT' })
     assert.deepEqual(await fs.readdir(outside), ['file'])
-    assert.ok(touches.every(touched => touched === root || touched.startsWith(root + path.sep)))
 })
 
 test('same-window Tab, separate window registry, stale generations, and revoke deny before filesystem access', async t => {
@@ -115,10 +116,8 @@ test('same-window Tab, separate window registry, stale generations, and revoke d
     const fresh = await newGeneration.authorizeRoot()
     assert.ok(fresh)
     assert.equal((await newGeneration.lstat(fresh, 'file')).kind, 'file')
-    const writable = await newGeneration.createExclusive(fresh, 'new')
+    await assert.rejects(newGeneration.createExclusive(fresh, 'new'), { code: 'local-capability-unsupported' })
     await newGeneration.revokeRoot(fresh.grantId)
-    await assert.rejects(writable.write(Buffer.from('denied')), { code: 'local-operation-cancelled' })
-    await writable.close()
     touches.length = 0
     await denyAll(newGeneration, fresh, 'invalid-local-grant')
     assert.deepEqual(touches, [])
@@ -130,11 +129,90 @@ test('symlink components, traversal, over-budget reads, and replacement by exclu
     await assert.rejects(operations.lstat(grant, '../outside/file'), { code: 'invalid-local-path' })
     await assert.rejects(operations.lstat(grant, 'link/file'), { code: 'invalid-local-path' })
     await assert.rejects(operations.enumerate(grant, '', { maxEntries: 4 }), { code: 'invalid-local-path' })
-    await assert.rejects(operations.createExclusive(grant, 'link/new'), { code: 'invalid-local-path' })
+    await assert.rejects(operations.createExclusive(grant, 'link/new'), { code: 'local-capability-unsupported' })
     await assert.rejects(operations.readBounded(grant, 'file', 11), { code: 'local-budget-exceeded' })
-    await assert.rejects(operations.createExclusive(grant, 'file'), { code: 'local-file-exists' })
+    await assert.rejects(operations.createExclusive(grant, 'file'), { code: 'local-capability-unsupported' })
     assert.equal(await fs.readFile(path.join(root, 'file'), 'utf8'), 'allowed-data')
     assert.deepEqual(await fs.readdir(outside), ['file'])
+})
+
+test('enumeration keeps case-distinct names on case-sensitive filesystems', async t => {
+    const { root, operations, grant } = await fixture(t)
+    await fs.writeFile(path.join(root, 'Case.txt'), 'upper', { flag: 'wx' })
+    try {
+        await fs.writeFile(path.join(root, 'case.txt'), 'lower', { flag: 'wx' })
+    } catch (error) {
+        if ((error as { code?: string }).code === 'EEXIST') {
+            t.skip('The test filesystem is case-insensitive')
+            return
+        }
+        throw error
+    }
+    const entries = await operations.enumerate(grant, '', { maxEntries: 4 })
+    assert.deepEqual(entries.map(entry => entry.relative).sort(), ['Case.txt', 'case.txt', 'file'])
+})
+
+test('exclusive create fails closed when the parent path cannot be opened atomically', async t => {
+    const { root, outside, reference } = await fixture(t)
+    const parent = path.join(root, 'parent')
+    const child = path.join(parent, 'child')
+    const movedParent = path.join(root, 'parent-before-swap')
+    await fs.mkdir(parent)
+    await fs.mkdir(child)
+    await fs.mkdir(path.join(outside, 'child'))
+    let opens = 0
+    const files = new ElectronSftpLocalFilesRegistry(async () => root, {
+        lstat: (target, options) => fs.lstat(target, options),
+        realpath: (target, options) => fs.realpath(target, options),
+        opendir: (target, options) => fs.opendir(target, options),
+        open: async (target, flags, mode) => {
+            opens++
+            return fs.open(target, flags, mode)
+        },
+    })
+    const operations = files.bind(reference)
+    const grant = await operations.authorizeRoot()
+    assert.ok(grant)
+    await assert.rejects(operations.createExclusive(grant, 'parent/child/new-file'), { code: 'local-capability-unsupported' })
+    assert.equal(opens, 0)
+    assert.deepEqual(await fs.readdir(path.join(outside, 'child')), [])
+    assert.deepEqual(await fs.readdir(parent), ['child'])
+    await assert.rejects(fs.access(movedParent), { code: 'ENOENT' })
+})
+
+test('exclusive create cannot create a file outside the grant if its parent is moved', async t => {
+    const { root, outside, reference } = await fixture(t)
+    const parent = path.join(root, 'parent')
+    const movedParent = path.join(outside, 'moved-parent')
+    await fs.mkdir(parent)
+    let opens = 0
+    const files = new ElectronSftpLocalFilesRegistry(async () => root, {
+        lstat: (target, options) => fs.lstat(target, options),
+        realpath: (target, options) => fs.realpath(target, options),
+        opendir: (target, options) => fs.opendir(target, options),
+        open: async (target, flags, mode) => {
+            opens++
+            return fs.open(target, flags, mode)
+        },
+    })
+    const operations = files.bind(reference)
+    const grant = await operations.authorizeRoot()
+    assert.ok(grant)
+    await assert.rejects(operations.createExclusive(grant, 'parent/new-file'), { code: 'local-capability-unsupported' })
+    assert.equal(opens, 0)
+    await fs.rename(parent, movedParent)
+    await assert.rejects(fs.access(path.join(movedParent, 'new-file')), { code: 'ENOENT' })
+})
+
+test('colon is a valid path character outside Windows', async t => {
+    const { operations, grant, root } = await fixture(t)
+    const relative = 'name:with-colon'
+    if (process.platform === 'win32') {
+        await assert.rejects(operations.lstat(grant, relative), { code: 'invalid-local-path' })
+    } else {
+        await fs.writeFile(path.join(root, relative), 'colon')
+        assert.equal((await operations.lstat(grant, relative)).size, 5)
+    }
 })
 
 test('a directory picker response cannot mint a grant after its originating scope closes', async t => {
@@ -150,4 +228,21 @@ test('a directory picker response cannot mint a grant after its originating scop
     await assert.rejects(opening, { code: 'invalid-local-grant' })
     assert.equal(stat.mock.callCount(), 0)
     assert.equal(realpath.mock.callCount(), 0)
+})
+
+test('the SFTP root picker shows hidden directories', async () => {
+    let selectedOptions: { properties: string[] }|undefined = undefined
+    const files = new ElectronSftpLocalFiles({
+        dialog: {
+            showOpenDialog: async (_window: unknown, options: { properties: string[] }) => {
+                selectedOptions = options
+                return { canceled: true, filePaths: [] }
+            },
+        },
+    } as never, { getWindow: () => ({}) } as never)
+    const { scope, owner } = tab(windowInjector(files))
+    connect(owner)
+    await owner.captureFiles().authorizeRoot()
+    scope.destroy()
+    assert.deepEqual(selectedOptions?.properties, ['openDirectory', 'showHiddenFiles'])
 })

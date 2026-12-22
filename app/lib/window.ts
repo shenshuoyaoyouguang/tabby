@@ -299,12 +299,16 @@ export class Window {
         if (!this.window) {
             return
         }
-        if (this.closeRequested) {
-            this.closeRequested = false
-            this.send('host:window-close-cancelled')
-        }
         await this.show()
         this.window.moveTop()
+    }
+
+    private cancelCloseRequest (): void {
+        if (!this.closeRequested) {
+            return
+        }
+        this.closeRequested = false
+        this.send('host:window-close-cancelled')
     }
 
     passCliArguments (argv: string[], cwd: string, secondInstance: boolean): void {
@@ -393,8 +397,10 @@ export class Window {
                 this.send('host:window-close-request')
                 return
             }
-            this.windowConfig.set('windowBoundaries', this.windowBounds)
-            this.windowConfig.set('maximized', this.window!.isMaximized())
+            if (!this.detachedTab) {
+                this.windowConfig.set('windowBoundaries', this.windowBounds)
+                this.windowConfig.set('maximized', this.window!.isMaximized())
+            }
         })
 
         this.window.on('closed', () => {
@@ -480,6 +486,7 @@ export class Window {
             if (this.window?.isMinimized()) {
                 this.window.restore()
             }
+            this.cancelCloseRequest()
             this.present()
         })
 

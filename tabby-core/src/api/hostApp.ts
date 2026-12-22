@@ -18,7 +18,7 @@ export interface SessionHandoff {
     attach: (port: MessagePort) => Promise<void>
     commit: () => void
     cancel: () => void
-    resume: () => { state: string, output: Buffer[] }
+    resume: () => { state: string, output: Buffer[], input?: Buffer[] }
 }
 
 export interface TabReturn {
@@ -43,63 +43,128 @@ export interface TabDragDrop {
 // 同一窗口的所有分屏共用一个物理端口，由最后一个分屏负责关闭。
 const handoffPortUsers = new WeakMap<MessagePort, number>()
 
-export function createSessionHandoffPort (port: MessagePort, id: string): MessagePort {
-    handoffPortUsers.set(port, (handoffPortUsers.get(port) ?? 0) + 1)
-    let closed = false
-    let onmessage: ((event: MessageEvent) => void)|null = null
-    let onmessageerror: ((event: MessageEvent) => void)|null = null
-    const pending: MessageEvent[] = []
-    const message = (event: MessageEvent) => {
-        if (event.data?.sessionId === id) {
-            const sessionEvent = { ...event, data: event.data.message } as MessageEvent
-            if (onmessage) {
-                onmessage(sessionEvent)
-            } else {
-                pending.push(sessionEvent)
-            }
+class SessionHandoffPort extends EventTarget {
+    private closed = false
+    private messageHandler: MessagePort['onmessage'] = null
+    private messageErrorHandler: MessagePort['onmessageerror'] = null
+    private hasMessageListener = false
+    private readonly pending: MessageEvent[] = []
+
+    private readonly message = (event: MessageEvent) => {
+        if (event.data?.sessionId !== this.id) {
+            return
+        }
+        const sessionEvent = new MessageEvent('message', {
+            data: event.data.message,
+            origin: event.origin,
+            lastEventId: event.lastEventId,
+            source: event.source,
+            ports: [...event.ports],
+        })
+        if (this.hasMessageListener) {
+            this.dispatchEvent(sessionEvent)
+        } else {
+            this.pending.push(sessionEvent)
         }
     }
-    const messageError = (event: MessageEvent) => onmessageerror?.(event)
-    port.addEventListener('message', message)
-    port.addEventListener('messageerror', messageError)
-    port.start()
-    return {
-        postMessage: (data: unknown, transfer?: Transferable[]) => {
-            if (!closed) {
-                port.postMessage({ sessionId: id, message: data }, transfer ?? [])
-            }
-        },
-        close: () => {
-            if (closed) {
-                return
-            }
-            closed = true
-            pending.length = 0
-            onmessage = null
-            onmessageerror = null
-            port.removeEventListener('message', message)
-            port.removeEventListener('messageerror', messageError)
-            const remaining = handoffPortUsers.get(port)! - 1
-            if (remaining) {
-                handoffPortUsers.set(port, remaining)
-            } else {
-                handoffPortUsers.delete(port)
-                port.close()
-            }
-        },
-        start: () => undefined,
-        get onmessage () { return onmessage as any },
-        set onmessage (handler: any) {
-            onmessage = handler
-            if (handler) {
-                for (const event of pending.splice(0)) {
-                    handler(event)
-                }
-            }
-        },
-        get onmessageerror () { return onmessageerror as any },
-        set onmessageerror (handler: any) { onmessageerror = handler },
-    } as MessagePort
+
+    private readonly messageError = (event: MessageEvent) => {
+        if (this.closed) {
+            return
+        }
+        this.dispatchEvent(new MessageEvent('messageerror', {
+            data: event.data,
+            origin: event.origin,
+            lastEventId: event.lastEventId,
+            source: event.source,
+            ports: [...event.ports],
+        }))
+    }
+
+    constructor (private port: MessagePort, private id: string) {
+        super()
+        handoffPortUsers.set(port, (handoffPortUsers.get(port) ?? 0) + 1)
+        port.addEventListener('message', this.message)
+        port.addEventListener('messageerror', this.messageError)
+        port.start()
+    }
+
+    override addEventListener (type: string, callback: EventListenerOrEventListenerObject|null,
+        options?: boolean|AddEventListenerOptions): void {
+        super.addEventListener(type, callback, options)
+        if (type === 'message' && callback) {
+            this.hasMessageListener = true
+            this.flushPending()
+        }
+    }
+
+    override removeEventListener (type: string, callback: EventListenerOrEventListenerObject|null,
+        options?: boolean|EventListenerOptions): void {
+        super.removeEventListener(type, callback, options)
+    }
+
+    postMessage (data: unknown, transfer?: Transferable[]): void {
+        if (!this.closed) {
+            this.port.postMessage({ sessionId: this.id, message: data }, transfer ?? [])
+        }
+    }
+
+    close (): void {
+        if (this.closed) {
+            return
+        }
+        this.closed = true
+        this.pending.length = 0
+        this.onmessage = null
+        this.onmessageerror = null
+        this.port.removeEventListener('message', this.message)
+        this.port.removeEventListener('messageerror', this.messageError)
+        const remaining = handoffPortUsers.get(this.port)! - 1
+        if (remaining) {
+            handoffPortUsers.set(this.port, remaining)
+        } else {
+            handoffPortUsers.delete(this.port)
+            this.port.close()
+        }
+    }
+
+    start (): void {
+        this.port.start()
+    }
+
+    get onmessage (): MessagePort['onmessage'] { return this.messageHandler }
+    set onmessage (handler: MessagePort['onmessage']) {
+        if (this.messageHandler) {
+            super.removeEventListener('message', this.messageHandler)
+        }
+        this.messageHandler = handler
+        if (handler) {
+            this.hasMessageListener = true
+            super.addEventListener('message', handler)
+            this.flushPending()
+        }
+    }
+
+    get onmessageerror (): MessagePort['onmessageerror'] { return this.messageErrorHandler }
+    set onmessageerror (handler: MessagePort['onmessageerror']) {
+        if (this.messageErrorHandler) {
+            super.removeEventListener('messageerror', this.messageErrorHandler)
+        }
+        this.messageErrorHandler = handler
+        if (handler) {
+            super.addEventListener('messageerror', handler)
+        }
+    }
+
+    private flushPending (): void {
+        for (const event of this.pending.splice(0)) {
+            this.dispatchEvent(event)
+        }
+    }
+}
+
+export function createSessionHandoffPort (port: MessagePort, id: string): MessagePort {
+    return new SessionHandoffPort(port, id) as MessagePort
 }
 
 /** Provides interaction with the main process */

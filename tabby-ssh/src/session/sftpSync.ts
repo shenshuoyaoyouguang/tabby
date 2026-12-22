@@ -33,7 +33,7 @@ export interface SyncRemote {
 }
 
 interface Snapshot extends Map<string, SyncFingerprint> { readonly __snapshot?: never }
-interface Pair { local: Snapshot, remote: Snapshot }
+interface Pair { local: Snapshot, remote: Snapshot, localExclusiveCreate: boolean }
 
 export interface SyncBaseline {
     readonly schema: 1
@@ -117,9 +117,17 @@ function digest (data: Uint8Array): string {
     return createHash('sha256').update(data).digest('hex')
 }
 
-function abortable<T> (promise: Promise<T>, signal: AbortSignal): Promise<T> {
+function abortable<T> (promise: Promise<T>, operation: SFTPOperation): Promise<T> {
     return new Promise((resolve, reject) => {
-        const abort = () => reject(new SyncError('cancelled'))
+        const abort = () => {
+            try {
+                operation.check()
+                reject(new SyncError('cancelled'))
+            } catch (error) {
+                reject(error)
+            }
+        }
+        const signal = operation.signal
         signal.addEventListener('abort', abort, { once: true })
         if (signal.aborted) { abort() }
         promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', abort))
@@ -193,7 +201,7 @@ export class SftpSync {
                     if (names.has(key) && names.get(key) !== path) { throw new SyncError('case-collision') }
                     names.set(key, path)
                 }
-                return { local, remote }
+                return { local, remote, localExclusiveCreate: support.exclusiveCreate === true }
             })
             const changes = this.diff(pair)
             const result = Object.freeze({ complete: true, changes: Object.freeze(changes) })
@@ -251,6 +259,12 @@ export class SftpSync {
         if (!approved || approved.run !== this.current?.result) { throw new SyncError('dry-run-required') }
         this.begin('running')
         try {
+            if (this.options.direction === 'remote-to-local') {
+                const support = await this.options.local.capabilities()
+                if (!support.supported || support.exclusiveCreate !== true) {
+                    throw new SyncError('local-capability-unsupported')
+                }
+            }
             for (const relative of approved.paths) {
                 this.check()
                 await this.copyNew(relative)
@@ -369,7 +383,11 @@ export class SftpSync {
         for (const relative of paths) {
             const local = pair.local.get(relative), remote = pair.remote.get(relative)
             const oldLocal = previous?.local.get(relative), oldRemote = previous?.remote.get(relative)
-            if ((oldLocal !== undefined && local === undefined) || (oldRemote !== undefined && remote === undefined)) {
+            if (!local && !remote) {
+                // Both sides deleting the same previously synchronized entry is
+                // already converged and does not need an action or conflict.
+                continue
+            } else if ((oldLocal !== undefined && local === undefined) || (oldRemote !== undefined && remote === undefined)) {
                 const otherChanged = local ? !same(local, oldLocal) : !same(remote, oldRemote)
                 changes.push({ relative, kind: otherChanged ? 'conflict' : !local ? 'deleted-local' : 'deleted-remote' })
             } else if (!local || !remote) {
@@ -377,8 +395,16 @@ export class SftpSync {
                 if (!entry) { continue }
                 const source = local ? 'local' : 'remote'
                 const allowed = this.options.direction === 'two-way' || this.options.direction === `${source}-to-${source === 'local' ? 'remote' : 'local'}`
-                changes.push({ relative, kind: entry.kind === 'file' && allowed ? 'new-file' : 'unsupported', source,
-                    reason: entry.kind !== 'file' ? 'directory-creation-unsupported' : !allowed ? 'opposite-direction' : undefined })
+                const destination = source === 'local' ? pair.remote : pair.local
+                const parentPaths = relative.split('/').slice(0, -1).map((_, index, parts) => parts.slice(0, index + 1).join('/'))
+                const missingParent = parentPaths.some(parent => destination.get(parent)?.kind !== 'directory')
+                const weakFingerprint = !entry.contentHash || entry.fingerprintQuality !== 'strong'
+                const localCreateUnavailable = source === 'remote' && !pair.localExclusiveCreate
+                const supported = entry.kind === 'file' && allowed && !missingParent && !weakFingerprint && !localCreateUnavailable
+                changes.push({ relative, kind: supported ? 'new-file' : 'unsupported', source,
+                    reason: entry.kind !== 'file' ? 'directory-creation-unsupported' : !allowed ? 'opposite-direction' :
+                        weakFingerprint ? 'strong-source-fingerprint-required' : missingParent ? 'destination-parent-unavailable' :
+                            localCreateUnavailable ? 'local-capability-unsupported' : undefined })
             } else if (!same(local, remote)) {
                 const bothChanged = !!previous && !same(local, oldLocal) && !same(remote, oldRemote)
                 changes.push({ relative, kind: local.kind !== remote.kind || bothChanged || this.options.direction === 'two-way' && !previous ? 'conflict' :
@@ -422,17 +448,30 @@ export class SftpSync {
             } else {
                 // Provider is authoritative: no local catch-all ENOENT conversion, no overwrite fallback.
                 const handle = await this.options.local.createExclusive(this.grant, this.localPath(relative), operation.signal)
-                const close = operation.track(() => handle.close())
+                const recoveryPath = this.localPath(relative)
+                const close = operation.track(async () => {
+                    try {
+                        await handle.close()
+                    } catch {
+                        this.recoveryRequired = true
+                        throw new SyncError('incomplete-new-file', recoveryPath)
+                    }
+                })
                 try {
                     operation.check()
                     for await (const chunk of this.chunks(data, operation)) { await handle.write(chunk) }
                     operation.check()
                     await close()
-                } catch (error) {
+                } catch {
                     this.recoveryRequired = true
-                    throw new SyncError('incomplete-new-file', this.localPath(relative))
+                    throw new SyncError('incomplete-new-file', recoveryPath)
                 } finally {
-                    await close()
+                    try {
+                        await close()
+                    } catch {
+                        this.recoveryRequired = true
+                        throw new SyncError('incomplete-new-file', recoveryPath)
+                    }
                 }
             }
             operation.check()
@@ -443,7 +482,7 @@ export class SftpSync {
         const copied = Object.freeze({ ...expected, identity: undefined })
         local.set(relative, source === 'local' ? expected : copied)
         remote.set(relative, source === 'remote' ? expected : copied)
-        this.baseline = { ...this.baseline!, entries: { local, remote } }
+        this.baseline = { ...this.baseline!, entries: { ...entries, local, remote } }
     }
 
     private async * chunks (data: Uint8Array, operation: SFTPOperation): AsyncIterable<Uint8Array> {
@@ -477,7 +516,7 @@ export class SftpSync {
         // Retain the path lock until late callbacks settle; a timeout must NOT unlock a late write.
         operation.track(async () => { await pending.catch(() => undefined) })
         try {
-            const value = await abortable(pending, operation.signal)
+            const value = await abortable(pending, operation)
             operation.check()
             return value
         } finally {

@@ -89,6 +89,10 @@ tabby-pluginname
 └─ webpack.config.js
 ```
 
+## Feature development notes
+
+- [SFTP, ZMODEM, and terminal cwd integration (Chinese)](docs/sftp-development-notes.zh-CN.md)
+
 # Plugins
 
 The app will load all plugins from the source checkout in the dev mode, from the user's plugins directory at all times (click `Open Plugins Directory` under `Settings` > `Plugins`) and from the directory specified by the `TABBY_PLUGINS` environment var.

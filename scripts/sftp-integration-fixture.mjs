@@ -28,6 +28,9 @@ EXPOSE ${portInContainer}
 
 // No host credentials, ssh config, agent, or project files are mounted into the container.
 const daemon = `
+    cp /tmp/authorized_keys /run/sshd/authorized_keys
+    chown ${user}:${user} /run/sshd/authorized_keys
+    chmod 0600 /run/sshd/authorized_keys
     ssh-keygen -q -t ed25519 -N '' -f /run/sshd/host_key
     exec /usr/sbin/sshd -D -e -f /dev/null -p ${portInContainer} -h /run/sshd/host_key \\
         -o 'Subsystem sftp internal-sftp' -o 'AllowUsers ${user}' \\
@@ -62,6 +65,7 @@ export async function withSftpFixture (run, signal) {
     const name = `tabby-sftp-${randomUUID()}`
     const image = `${name}:fixture`
     let cleanupError
+    let primaryError
     try {
         const keyPath = join(directory, 'client_key')
         const knownHosts = join(directory, 'known_hosts')
@@ -90,7 +94,7 @@ export async function withSftpFixture (run, signal) {
         signal.throwIfAborted()
         await exec('docker', [
             'run', '--detach', '--name', name, '--publish', `${host}::${portInContainer}`,
-            '--mount', `type=bind,source=${authorized},target=/run/sshd/authorized_keys,readonly`,
+            '--mount', `type=bind,source=${authorized},target=/tmp/authorized_keys,readonly`,
             image, '/bin/sh', '-ec', daemon,
         ], { timeout: 30_000 })
         signal.throwIfAborted()
@@ -143,6 +147,9 @@ export async function withSftpFixture (run, signal) {
             TABBY_SFTP_FIXTURE_HOST_KEY: publicKey,
             TABBY_SFTP_FIXTURE_ROOT: root,
         } })
+    } catch (error) {
+        primaryError = error
+        throw error
     } finally {
         // Try all cleanup steps even if the test, interrupt, or an earlier step failed.
         for (const args of [['rm', '-f', name], ['image', 'rm', image]]) {
@@ -160,7 +167,11 @@ export async function withSftpFixture (run, signal) {
             cleanupError ??= error
         }
         if (cleanupError) {
-            throw cleanupError
+            if (primaryError) {
+                console.error(`Secondary SFTP fixture cleanup failure for ${name}`, cleanupError)
+            } else {
+                throw cleanupError
+            }
         }
     }
 }

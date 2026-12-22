@@ -56,6 +56,7 @@ export class SFTPPanelComponent implements OnDestroy {
     private subscriptions = new Subscription()
     private listing?: { controller: AbortController, done: Promise<void>, automatic: boolean }
     private pendingRefresh = false
+    private listingDirty = false
     private refreshTimer?: ReturnType<typeof setTimeout>
     private refreshTimerAutomatic = false
     private selection?: AbortController
@@ -143,7 +144,8 @@ export class SFTPPanelComponent implements OnDestroy {
         if (!visible) {
             this.cancelListing()
             this.closePreview()
-        } else if (this.fileList === null || this.autoRefresh) {
+        } else if (this.fileList === null || this.autoRefresh || this.listingDirty) {
+            this.listingDirty = false
             this.refreshDirectory()
         }
     }
@@ -310,6 +312,9 @@ export class SFTPPanelComponent implements OnDestroy {
                 if (this.fileList === null) {
                     this.fileList = []
                 }
+                if (!automatic) {
+                    this.notifications.error(error instanceof Error ? error.message : String(error))
+                }
             } finally {
                 this.listing = undefined
                 this.refreshing = false
@@ -449,7 +454,6 @@ export class SFTPPanelComponent implements OnDestroy {
                     isDirectory: file.isDirectory,
                     isSymlink: file.isSymlink,
                     isRegularFile: (file.mode & C.S_IFMT) === C.S_IFREG,
-                    fingerprint: `${file.mode}:${file.size}:${file.modified.getTime()}`,
                 }
             },
             openRead: ({ signal, deadline, queue }) => this.sftp.open(item.fullPath, OPEN_READ, this.operationOptions(signal, deadline, queue)),
@@ -491,6 +495,14 @@ export class SFTPPanelComponent implements OnDestroy {
         await this.download(item.fullPath, item.mode, item.size)
     }
 
+    async downloadFromButton (item: SFTPFile): Promise<void> {
+        try {
+            await this.downloadItem(item)
+        } catch (error) {
+            this.notifications.error(error instanceof Error ? error.message : String(error))
+        }
+    }
+
     async openCreateDirectoryModal (): Promise<void> {
         const modal = this.ngbModal.open(SFTPCreateDirectoryModalComponent)
         const directoryName = await modal.result.catch(() => null)
@@ -529,7 +541,7 @@ export class SFTPPanelComponent implements OnDestroy {
             }
         }
         if (this.path === savedPath) {
-            this.refreshDirectory()
+            this.refreshAfterUpload()
         }
     }
 
@@ -537,7 +549,16 @@ export class SFTPPanelComponent implements OnDestroy {
         const savedPath = this.path
         await this.sftp.upload(path.join(this.path, transfer.getName()), transfer)
         if (this.path === savedPath) {
+            this.refreshAfterUpload()
+        }
+    }
+
+    private refreshAfterUpload (): void {
+        if (this.visible) {
+            this.listingDirty = false
             this.refreshDirectory()
+        } else {
+            this.listingDirty = true
         }
     }
 
@@ -632,8 +653,17 @@ export class SFTPPanelComponent implements OnDestroy {
     }
 
     async showContextMenu (item: SFTPFile, event: MouseEvent): Promise<void> {
+        if (this.disconnected) {
+            event.preventDefault()
+            return
+        }
         event.preventDefault()
-        this.platform.popupContextMenu(await this.buildContextMenu(item), event)
+        const menu = await this.buildContextMenu(item)
+        // The connection may close while the menu items are being built.
+        // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition
+        if (!this.disconnected) {
+            this.platform.popupContextMenu(menu, event)
+        }
     }
 
     get shouldShowCWDTip (): boolean {

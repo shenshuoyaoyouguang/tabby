@@ -123,4 +123,60 @@ describe('publishUpload', () => {
         assert.equal(server.renames.length, 1)
         assert.equal(server.files.get(DEST), 'old')
     })
+
+    it('stops fallback inspection when cancellation arrives during stat', async () => {
+        const server = fakeServer({ [DEST]: 'old', [TEMP]: 'new' })
+        const stat = server.stat.bind(server)
+        let cancelled = false, stats = 0
+        server.stat = async path => {
+            stats++
+            const result = await stat(path)
+            cancelled = true
+            return result
+        }
+        await assert.rejects(publishUpload(server, TEMP, DEST, BACKUP, undefined, () => {
+            if (cancelled) { throw new Error('cancelled') }
+        }), /cancelled/)
+        assert.equal(stats, 1)
+        assert.equal(server.renames.length, 1)
+        assert.equal(server.files.get(DEST), 'old')
+    })
+
+    it('does not restore or move files after cancellation during fallback readdir', async () => {
+        const server = fakeServer({ [DEST]: 'old', [TEMP]: 'new' })
+        const readdir = server.readdir.bind(server)
+        let cancelled = false
+        server.onRename = number => {
+            if (number === 3) { throw new Error('PermissionDenied') }
+            return undefined
+        }
+        server.readdir = async path => {
+            const entries = await readdir(path)
+            cancelled = true
+            return entries
+        }
+        await assert.rejects(publishUpload(server, TEMP, DEST, BACKUP, undefined, () => {
+            if (cancelled) { throw new Error('cancelled') }
+        }), /cancelled/)
+        assert.equal(server.renames.length, 3)
+        assert.equal(server.files.get(BACKUP), 'old')
+        assert.equal(server.files.get(TEMP), 'new')
+    })
+
+    it('propagates cancellation observed after backup unlink', async () => {
+        const server = fakeServer({ [DEST]: 'old', [TEMP]: 'new' })
+        const unlink = server.unlink.bind(server)
+        let cancelled = false, unlinks = 0
+        server.unlink = async path => {
+            unlinks++
+            await unlink(path)
+            cancelled = true
+        }
+        await assert.rejects(publishUpload(server, TEMP, DEST, BACKUP, undefined, () => {
+            if (cancelled) { throw new Error('cancelled') }
+        }), /cancelled/)
+        assert.equal(unlinks, 1)
+        assert.equal(server.files.get(DEST), 'new')
+        assert.equal(server.files.has(BACKUP), false)
+    })
 })

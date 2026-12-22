@@ -1,6 +1,5 @@
 import { firstValueFrom, ReplaySubject } from 'rxjs'
-import type { Logger } from 'tabby-core'
-import type { SessionHandoff } from 'tabby-core/typings/api/hostApp'
+import type { Logger, SessionHandoff } from 'tabby-core'
 import { BaseSession } from '../session'
 
 export type { SessionHandoff }
@@ -26,15 +25,34 @@ export async function prepareHandoff (
     let cleanup: () => void = () => undefined
     let cancel: () => void = () => undefined
     const queue: Buffer[] = []
+    const returnInput: { id: number, data: Buffer }[] = []
     let queuedBytes = 0
     const output = session.binaryOutput$.subscribe(data => {
         if (committed && !returned) {
             port!.postMessage({ type: 'output', data })
         } else if (!cancelled && !resumed) {
-            queuedBytes += data.length
-            if (queuedBytes > 8 * 1024 * 1024) {
-                cancel()
+            if (queuedBytes + data.length > 8 * 1024 * 1024) {
+                if (committed && returned) {
+                    // Abort the return transaction before the replay buffer loses data.
+                    // Resume forwarding live output to the detached view and let its
+                    // pending return resolve as unsuccessful.
+                    returned = false
+                    for (const input of returnInput.splice(0)) {
+                        session.feedFromTerminal(input.data)
+                        port!.postMessage({ type: 'return-input-queued', id: input.id })
+                    }
+                    for (const buffered of queue) {
+                        port!.postMessage({ type: 'output', data: buffered })
+                    }
+                    queue.length = 0
+                    queuedBytes = 0
+                    port!.postMessage({ type: 'output', data })
+                    port!.postMessage({ type: 'return-overflow' })
+                } else {
+                    cancel()
+                }
             } else {
+                queuedBytes += data.length
                 queue.push(data)
             }
         }
@@ -99,23 +117,42 @@ export async function prepareHandoff (
                             cancel()
                         }
                     } else if (message.type === 'cancel-return' && committed && returned) {
-                        returned = false
-                        returnedState = ''
-                        for (const data of queue.splice(0)) {
-                            target.postMessage({ type: 'output', data })
+                        for (const input of returnInput.splice(0)) {
+                            session.feedFromTerminal(input.data)
+                            target.postMessage({ type: 'return-input-queued', id: input.id })
                         }
-                        queuedBytes = 0
+                        if (message.preserveOutput !== true) {
+                            returned = false
+                            returnedState = ''
+                            for (const data of queue.splice(0)) {
+                                target.postMessage({ type: 'output', data })
+                            }
+                            queuedBytes = 0
+                        }
+                        // A closing detached view cannot replay buffered output. Keep
+                        // the owner in return mode until the host restores it and calls
+                        // resume(), which transfers the snapshot and buffered output.
+                        target.postMessage({ type: 'return-cancelled' })
+                    } else if (message.type === 'cancel-return' && committed) {
+                        target.postMessage({ type: 'return-cancelled' })
                     } else if (message.type === 'return' && committed) {
                         returned = true
                         target.postMessage({ type: 'return-ready' })
                     } else if (message.type === 'return-state' && committed && returned) {
                         returnedState = typeof message.state === 'string' ? message.state : terminalState
                         target.postMessage({ type: 'returned' })
+                    } else if (message.type === 'return-input' && committed) {
+                        const data = Buffer.from(message.data)
+                        if (returned) {
+                            returnInput.push({ id: message.id, data })
+                        } else {
+                            session.feedFromTerminal(data)
+                        }
+                        target.postMessage({ type: 'return-input-queued', id: message.id })
+                    } else if (message.type === 'input' && committed) {
+                        session.feedFromTerminal(Buffer.from(message.data))
                     } else if (committed && !returned) {
                         switch (message.type) {
-                            case 'input':
-                                session.feedFromTerminal(Buffer.from(message.data))
-                                break
                             case 'resize':
                                 session.resize(message.columns, message.rows)
                                 break
@@ -151,9 +188,11 @@ export async function prepareHandoff (
             }
             resumed = true
             const bufferedOutput = [...queue]
+            const bufferedInput = returnInput.map(input => input.data)
+            returnInput.length = 0
             queuedBytes = 0
             cleanup()
-            return { state: returnedState || terminalState, output: bufferedOutput }
+            return { state: returnedState || terminalState, output: bufferedOutput, input: bufferedInput }
         },
     }
 }
@@ -166,9 +205,17 @@ export class DetachedTerminalSession extends BaseSession {
     private ptyId: string|null = null
     private supportsCWD = false
     private lastSize?: { columns: number, rows: number }
+    private pendingInput: Buffer[] = []
+    private pendingReturnInput = new Map<number, Buffer>()
     private committed = false
-    private closeResolve?: (returned?: boolean) => void
+    private isHandoffTeardownValue = false
+    private returnPhase = false
+    private destroyResolve?: () => void
+    private returnResolve?: (returned: boolean) => void
+    private returnTimer?: ReturnType<typeof setTimeout>
     private returnSnapshot?: () => Promise<string>
+    private returnInputAccepted?: () => void
+    private returnCancelAccepted?: () => void
     private committedResolve!: () => void
     private committedAck = new Promise<void>(resolve => { this.committedResolve = resolve })
 
@@ -189,6 +236,9 @@ export class DetachedTerminalSession extends BaseSession {
                     if (this.lastSize) {
                         this.resize(this.lastSize.columns, this.lastSize.rows)
                     }
+                    for (const data of this.pendingInput.splice(0)) {
+                        this.port.postMessage({ type: 'input', data })
+                    }
                     break
                 case 'response':
                     this.requests.get(message.id)?.(message.value)
@@ -203,10 +253,26 @@ export class DetachedTerminalSession extends BaseSession {
                     void this.finish()
                     break
                 case 'returned':
-                    this.closeResolve?.(true)
+                    this.returnResolve?.(true)
                     break
                 case 'return-ready':
                     void this.sendReturnState()
+                    break
+                case 'return-overflow':
+                    this.returnResolve?.(false)
+                    break
+                case 'return-cancelled':
+                    this.returnPhase = false
+                    this.returnResolve?.(false)
+                    this.returnCancelAccepted?.()
+                    this.returnCancelAccepted = undefined
+                    break
+                case 'return-input-queued':
+                    this.pendingReturnInput.delete(message.id)
+                    if (!this.pendingReturnInput.size) {
+                        this.returnInputAccepted?.()
+                        this.returnInputAccepted = undefined
+                    }
                     break
             }
         }
@@ -215,7 +281,21 @@ export class DetachedTerminalSession extends BaseSession {
     waitForState (): Promise<string> { return firstValueFrom(this.savedState) }
     acknowledgeAttached (): void { this.port.postMessage({ type: 'attached' }) }
     start (): Promise<void> { return Promise.resolve() }
-    write (data: Buffer): void { this.port.postMessage({ type: 'input', data }) }
+    write (data: Buffer): void {
+        if (this.committed) {
+            if (this.returnPhase) {
+                const id = ++this.nextRequestId
+                this.pendingReturnInput.set(id, Buffer.from(data))
+                this.port.postMessage({ type: 'return-input', id, data })
+            } else {
+                this.port.postMessage({ type: 'input', data })
+            }
+        } else {
+            this.pendingInput.push(Buffer.from(data))
+        }
+    }
+
+    get isHandoffTeardown (): boolean { return this.isHandoffTeardownValue }
     kill (): void { void this.destroy() }
     getID (): string|null { return this.ptyId }
     supportsWorkingDirectory (): boolean { return this.supportsCWD }
@@ -251,29 +331,49 @@ export class DetachedTerminalSession extends BaseSession {
     getChildProcesses (): Promise<Child[]> { return this.request('getChildProcesses', []) }
     getWorkingDirectory (): Promise<string|null> { return this.request('getWorkingDirectory', null) }
 
+    private waitForReturnInput (): Promise<void> {
+        if (!this.pendingReturnInput.size) {
+            return Promise.resolve()
+        }
+        return new Promise(resolve => { this.returnInputAccepted = resolve })
+    }
+
     private async finish (returned = false): Promise<void> {
         this.savedState.complete()
+        this.pendingInput = []
+        this.pendingReturnInput.clear()
+        this.returnInputAccepted?.()
+        this.returnInputAccepted = undefined
+        this.returnCancelAccepted?.()
+        this.returnCancelAccepted = undefined
+        if (this.returnTimer) {
+            clearTimeout(this.returnTimer)
+            this.returnTimer = undefined
+        }
         this.port.close()
         for (const resolve of this.requests.values()) {
             resolve(null)
         }
         await super.destroy()
-        this.closeResolve?.(returned)
-        this.closeResolve = undefined
+        this.destroyResolve?.()
+        this.destroyResolve = undefined
+        const resolveReturn = this.returnResolve
+        this.returnResolve = undefined
+        resolveReturn?.(returned)
     }
 
     private async sendReturnState (): Promise<void> {
-        const request = this.closeResolve
+        const request = this.returnResolve
         if (!request) {
             return
         }
         try {
             const state = await this.returnSnapshot?.()
-            if (this.closeResolve === request) {
+            if (this.returnResolve === request) {
                 this.port.postMessage({ type: 'return-state', state })
             }
         } catch {
-            if (this.closeResolve === request) {
+            if (this.returnResolve === request) {
                 this.port.postMessage({ type: 'return-state' })
             }
         }
@@ -283,6 +383,7 @@ export class DetachedTerminalSession extends BaseSession {
         if (!this.open) {
             return
         }
+        this.isHandoffTeardownValue = true
         // Let the owner process the close request and destroy the actual live session
         // before tearing down this endpoint; closing immediately can drop the queued IPC.
         if (!this.committed) {
@@ -290,7 +391,7 @@ export class DetachedTerminalSession extends BaseSession {
             await this.finish()
             return
         }
-        const closed = new Promise<void>(resolve => { this.closeResolve = () => resolve() })
+        const closed = new Promise<void>(resolve => { this.destroyResolve = resolve })
         this.port.postMessage({ type: 'close' })
         const timeout = new Promise<void>(resolve => {
             const timer = setTimeout(resolve, 2000)
@@ -301,41 +402,71 @@ export class DetachedTerminalSession extends BaseSession {
     }
 
     // Keep the proxy alive until every pane in the dragged group is ready to return.
-    async prepareReturn (snapshot?: () => Promise<string>): Promise<boolean> {
+    async prepareReturn (snapshot?: () => Promise<string>, preserveOutputOnFailure = false): Promise<boolean> {
         if (this.open && !this.committed) {
             await Promise.race([this.committedAck, new Promise<void>(resolve => setTimeout(resolve, 2000))])
         }
         if (!this.committed || !this.open) {
             return false
         }
+        if (this.returnResolve) {
+            return false
+        }
         this.returnSnapshot = snapshot
+        this.returnPhase = true
         return new Promise(resolve => {
-            const timer = setTimeout(() => this.closeResolve?.(false), 2000)
-            this.closeResolve = value => {
-                clearTimeout(timer)
-                this.closeResolve = undefined
+            const finish = (value: boolean) => {
+                if (this.returnTimer) {
+                    clearTimeout(this.returnTimer)
+                    this.returnTimer = undefined
+                }
+                if (this.returnResolve === finish) {
+                    this.returnResolve = undefined
+                }
                 this.returnSnapshot = undefined
-                resolve(!!value)
+                if (!value) {
+                    this.returnPhase = false
+                }
+                resolve(value)
             }
+            this.returnTimer = setTimeout(() => {
+                this.port.postMessage({ type: 'cancel-return', preserveOutput: preserveOutputOnFailure })
+            }, 2000)
+            this.returnResolve = finish
             this.port.postMessage({ type: 'return' })
         })
     }
 
-    cancelReturn (): void {
-        if (this.open) {
-            this.port.postMessage({ type: 'cancel-return' })
+    async cancelReturn (): Promise<void> {
+        if (!this.open || !this.returnPhase) {
+            return
         }
+        this.returnPhase = false
+        await new Promise<void>(resolve => {
+            this.returnCancelAccepted = resolve
+            this.port.postMessage({ type: 'cancel-return' })
+        })
     }
 
     async commitReturn (): Promise<void> {
+        this.isHandoffTeardownValue = true
+        await this.waitForReturnInput()
+        this.returnPhase = false
         await this.finish(true)
     }
 
     async returnToOwner (snapshot?: () => Promise<string>): Promise<boolean> {
-        const acknowledged = await this.prepareReturn(snapshot)
+        const acknowledged = await this.prepareReturn(snapshot, true)
         if (!this.committed) {
             await this.destroy()
         } else {
+            if (!acknowledged) {
+                // False is reported only after the owner has cancelled return or
+                // rolled back an output-overflow. Its queued input is now safe.
+            }
+            this.isHandoffTeardownValue = true
+            await this.waitForReturnInput()
+            this.returnPhase = false
             await this.finish()
         }
         return acknowledged

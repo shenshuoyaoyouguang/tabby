@@ -42,7 +42,7 @@ header.sync-header
             button.btn.btn-outline-warning.btn-sm(type='button', (click)='pause()', [disabled]='!canPause', translate) Pause
             button.btn.btn-outline-secondary.btn-sm(type='button', (click)='cancel()', [disabled]='!canCancel', translate) Cancel plan
 
-    p.sync-error(*ngIf='error', role='alert') {{ error }}
+    p.sync-error(*ngIf='error', role='alert') {{ errorText | translate }}
     p.sync-error(*ngIf='recoveryPath', role='alert')
         span(translate) A partial file may remain. Inspect it before reconnecting:
         code.ms-1 {{ recoveryPath }}

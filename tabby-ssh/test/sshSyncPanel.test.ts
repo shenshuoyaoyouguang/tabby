@@ -19,7 +19,7 @@ new Function('require', 'module', 'exports', outputText)((name: string) => {
     if (name === '@angular/core') {
         return {
             Component: decorator, Input: decorator, Output: decorator, HostListener: decorator,
-            ChangeDetectionStrategy: { OnPush: 0 }, EventEmitter: class {},
+            ChangeDetectionStrategy: { OnPush: 0 }, EventEmitter: class { emit (): void { return undefined } },
         }
     }
     if (name === '@biesbjerg/ngx-translate-extract-marker') { return { marker: (label: string) => label } }
@@ -38,6 +38,7 @@ function fixture (remoteSupported = true, exclusiveCreate = false) {
     const localEntries = new Map([['shared.txt', 'local']])
     const remoteEntries = new Map([['remote-a.txt', 'one'], ['remote-b.txt', 'two'], ['shared.txt', 'remote']])
     const grants = { picked: 0, revoked: 0 }
+    const publications = { count: 0 }
     const roots = new Set<string>()
     const grant = { grantId: 'generation-scoped-grant' }
     const entry = (entries: Map<string, string>, relative: string) => relative ? {
@@ -45,7 +46,7 @@ function fixture (remoteSupported = true, exclusiveCreate = false) {
     } : { relative, kind: 'directory' as const, size: 0, mtimeMs: 1 }
     const checkGrant = (value: SftpLocalRootGrant) => assert.equal(value, value.grantId === grant.grantId ? value : grant)
     const local: SftpLocalFiles = {
-        capabilities: async () => ({ supported: true }),
+        capabilities: async () => ({ supported: true, exclusiveCreate: true }),
         authorizeRoot: async () => { grants.picked++; return grant },
         revokeRoot: async id => { assert.equal(id, grant.grantId); grants.revoked++ },
         lstat: async (value, path) => { checkGrant(value); return entry(localEntries, path) },
@@ -68,10 +69,10 @@ function fixture (remoteSupported = true, exclusiveCreate = false) {
             operation.check(); return [...remoteEntries.keys()].map(path => entry(remoteEntries, path))
         },
         readBounded: async (_root, path, _limit, operation) => { operation.check(); return encode(remoteEntries.get(path)!) },
-        publishNewFile: async () => assert.fail('No remote publication expected in these tests'),
+        publishNewFile: async () => { publications.count++ },
     }
     panel.context = { local, remote: remoteSupported ? remote : undefined, coordinator, signal: abort.signal }
-    return { panel, abort, localEntries, remoteEntries, grants, roots, remote, local }
+    return { panel, abort, coordinator, localEntries, remoteEntries, grants, publications, roots, remote, local }
 }
 
 test('dry run lists changes but only the explicitly selected new file is copied', async () => {
@@ -108,7 +109,7 @@ test('missing remote adapter, unsafe uploads, and two-way changes cannot be appr
     assert.match(unavailable.panel.unavailable!, /does not support safe folder scanning/)
     assert.equal(unavailable.grants.picked, 0)
     assert.equal(unavailable.panel.canScan, false)
-    const { panel, localEntries, remoteEntries } = fixture()
+    const { panel, localEntries, remoteEntries, publications } = fixture()
     localEntries.set('for-upload.txt', 'hello')
     await Promise.resolve()
     await panel.authorizeRoot()
@@ -119,6 +120,7 @@ test('missing remote adapter, unsafe uploads, and two-way changes cannot be appr
     panel.selectAllAdditions()
     await panel.approveAndRun()
     assert.equal(remoteEntries.has('for-upload.txt'), false)
+    assert.equal(publications.count, 0, 'unsafe uploads must not reach remote publication')
     panel.configure('direction', 'two-way')
     assert.deepEqual(panel.changes, [])
     await panel.dryRun()
@@ -127,14 +129,67 @@ test('missing remote adapter, unsafe uploads, and two-way changes cannot be appr
     assert.equal(panel.canSelect, false)
 })
 
+test('unsupported additions explain fingerprint and destination-parent limits', () => {
+    const { panel } = fixture()
+    assert.equal(panel.safetyText({ relative: 'large.txt', kind: 'unsupported', reason: 'strong-source-fingerprint-required' }),
+        'The source file exceeds the safe verification limit')
+    assert.equal(panel.safetyText({ relative: 'nested/file.txt', kind: 'unsupported', reason: 'destination-parent-unavailable' }),
+        'Destination folders must exist before copying')
+    assert.equal(panel.safetyText({ relative: 'remote.txt', kind: 'unsupported', reason: 'local-capability-unsupported' }),
+        'This platform cannot safely create files in the selected local folder')
+})
+
+test('context changes revoke the previous local grant and error codes have translated messages', async () => {
+    const { panel, grants, abort, coordinator, local, remote } = fixture()
+    await Promise.resolve()
+    await panel.authorizeRoot()
+    const nextAbort = new AbortController()
+    panel.context = { local, remote, coordinator, signal: nextAbort.signal }
+    assert.equal(grants.revoked, 1)
+    panel.error = 'target-exists'
+    assert.equal(panel.errorText, 'A target file already exists. Run a new dry run before retrying.')
+    panel.error = 'scan-budget-exceeded'
+    assert.equal(panel.errorText, 'The scan exceeded its safety limit.')
+    abort.abort()
+    nextAbort.abort()
+})
+
+test('cancel stays disabled while an approved publication is running', async () => {
+    const { panel, localEntries, remote, publications } = fixture(true, true)
+    localEntries.set('new-file.txt', 'new data')
+    let release: () => void = () => undefined
+    const blocked = new Promise<void>(resolve => { release = resolve })
+    let entered: () => void = () => undefined
+    const inPublication = new Promise<void>(resolve => { entered = resolve })
+    remote.publishNewFile = async () => {
+        publications.count++
+        entered()
+        await blocked
+    }
+    await Promise.resolve()
+    await panel.authorizeRoot()
+    await panel.dryRun()
+    panel.selectAllAdditions()
+    const execution = panel.approveAndRun()
+    await inPublication
+    assert.equal(panel.status, 'running')
+    assert.equal(panel.canCancel, false)
+    panel.cancel()
+    assert.equal(panel.status, 'running')
+    release()
+    await execution
+    assert.equal(panel.status, 'completed')
+    assert.equal(publications.count, 1)
+})
+
 test('pause aborts a pending scan, cancel discards approval, and connection loss clears authorization', async () => {
     const { panel, remote, abort } = fixture()
     const enumerate = remote.enumerate
-    let release!: () => void
+    let release: () => void = () => undefined
     const blocked = new Promise<void>(resolve => { release = resolve })
-    let entered!: () => void
+    let entered: () => void = () => undefined
     const inEnumeration = new Promise<void>(resolve => { entered = resolve })
-    let scanSignal: AbortSignal|undefined
+    let scanSignal: AbortSignal|undefined = undefined
     remote.enumerate = async (root, path, limit, operation) => {
         scanSignal = operation.signal
         entered()

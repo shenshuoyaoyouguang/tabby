@@ -17,7 +17,12 @@ import { SyncError, type SyncEntry, type SyncRemote } from './sftpSync'
 export class SFTPSyncRemote implements SyncRemote {
     readonly capabilities = { exclusiveCreate: false, conditionalReplace: false }
 
-    constructor (private readonly session: SFTPSession) { }
+    constructor (private readonly session: SFTPSession) {
+        // russh cannot provide bounded READDIR or no-follow path traversal.
+        // Keep this mapping reference unavailable to production callers until
+        // the native adapter can satisfy the SyncRemote safety contract.
+        throw new SyncError('remote-sync-unsupported')
+    }
 
     async lstat (root: string, relative: string, operation: SFTPOperation): Promise<SyncEntry|null> {
         const path = this.path(root, relative)

@@ -7,6 +7,7 @@ import { first } from 'rxjs'
 import { ConnectableTerminalProfile } from './interfaces'
 import { BaseTerminalTabComponent } from './baseTerminalTab.component'
 import { GetRecoveryTokenOptions, ProfilesService, RecoveryToken } from 'tabby-core'
+import { DetachedTerminalSession } from './detachedSession'
 
 
 /**
@@ -48,8 +49,9 @@ export abstract class ConnectableTerminalTabComponent<P extends ConnectableTermi
     * Method called when session is destroyed. Handle the tab behavior on session end for connectable tab
     */
     protected onSessionDestroyed (): void {
+        const intentionalHandoffTeardown = this.session instanceof DetachedTerminalSession && this.session.isHandoffTeardown
         super.onSessionDestroyed()
-        if (this.sessionHandoffPort) {
+        if (intentionalHandoffTeardown) {
             return
         }
 

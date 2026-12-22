@@ -32,7 +32,7 @@ function fixture (direction: SyncDirection = 'local-to-remote') {
         if (!valid || handle.grantId !== grant.grantId) { throw problem('invalid-local-grant') }
     }
     const files: SftpLocalFiles = {
-        capabilities: async () => ({ supported: true }),
+        capabilities: async () => ({ supported: true, exclusiveCreate: true }),
         authorizeRoot: async () => grant,
         revokeRoot: async id => { authorize({ grantId: id }); valid = false },
         lstat: async (handle, path) => {
@@ -228,6 +228,41 @@ test('deleting a previously synchronized target does not authorize automatic rec
     assert.throws(() => f.engine.approveAdditions(['a']), { code: 'dry-run-required' })
 })
 
+test('a file deleted on both sides is already converged', async () => {
+    const f = fixture()
+    f.put(f.local, 'a', 'same'); f.put(f.remote, 'a', 'same')
+    await f.engine.dryRun()
+    f.local.delete('a'); f.remote.delete('a')
+    const result = await f.engine.dryRun()
+    assert.deepEqual(result.changes, [])
+    assert.equal(f.engine.state, 'dryRunReady')
+})
+
+test('files inside new directories are unsupported until the destination parent exists', async () => {
+    const f = fixture()
+    f.local.set('new-dir', { content: bytes(''), mtimeMs: 1, kind: 'directory' })
+    f.put(f.local, 'new-dir/file', 'new')
+    const result = await f.engine.dryRun()
+    assert.equal(result.changes.find(change => change.relative === 'new-dir')?.kind, 'unsupported')
+    assert.deepEqual(result.changes.find(change => change.relative === 'new-dir/file'), {
+        relative: 'new-dir/file', kind: 'unsupported', source: 'local', reason: 'destination-parent-unavailable',
+    })
+    assert.throws(() => f.engine.approveAdditions(['new-dir/file']), { code: 'dry-run-required' })
+})
+
+test('files under a non-directory destination parent are unsupported', async () => {
+    const f = fixture()
+    f.local.set('blocked', { content: bytes(''), mtimeMs: 1, kind: 'directory' })
+    f.put(f.local, 'blocked/file', 'new')
+    f.put(f.remote, 'blocked', 'existing file')
+    const result = await f.engine.dryRun()
+    assert.equal(result.changes.find(change => change.relative === 'blocked')?.kind, 'conflict')
+    assert.deepEqual(result.changes.find(change => change.relative === 'blocked/file'), {
+        relative: 'blocked/file', kind: 'unsupported', source: 'local', reason: 'destination-parent-unavailable',
+    })
+    assert.throws(() => f.engine.approveAdditions(['blocked/file']), { code: 'dry-run-required' })
+})
+
 test('same-side uniquely matched strong content produces a rename hint, never automatic rename', async () => {
     const f = fixture()
     f.put(f.local, 'old', 'same'); f.put(f.remote, 'old', 'same')
@@ -322,10 +357,29 @@ test('entry, depth, byte, hash and per-file budgets never turn partial scans int
     assert.equal((await deep.dryRun()).complete, false)
     for (const budget of [{ hashBytes: 1 }, { fileBytes: 1 }]) {
         const engine = new SftpSync({ ...f.options, budget })
-        assert.equal((await engine.dryRun()).complete, true)
-        await assert.rejects(engine.execute(engine.approveAdditions(['dir/a'])), { code: 'strong-source-fingerprint-required' })
+        const result = await engine.dryRun()
+        assert.equal(result.complete, true)
+        assert.deepEqual(result.changes.find(change => change.relative === 'dir/a'), {
+            relative: 'dir/a', kind: 'unsupported', source: 'local', reason: 'strong-source-fingerprint-required',
+        })
+        assert.throws(() => engine.approveAdditions(['dir/a']), { code: 'dry-run-required' })
     }
     assert.equal(f.writes, 0)
+})
+
+test('multi-file approval fails before copying when any addition has only a stat fingerprint', async () => {
+    const f = fixture()
+    f.put(f.local, 'small', 'x')
+    f.put(f.local, 'too-large-for-budget', 'xx')
+    const engine = new SftpSync({ ...f.options, budget: { hashBytes: 1 } })
+    const result = await engine.dryRun()
+    assert.equal(result.changes.find(change => change.relative === 'small')?.kind, 'new-file')
+    assert.deepEqual(result.changes.find(change => change.relative === 'too-large-for-budget'), {
+        relative: 'too-large-for-budget', kind: 'unsupported', source: 'local', reason: 'strong-source-fingerprint-required',
+    })
+    assert.throws(() => engine.approveAdditions(['small', 'too-large-for-budget']), { code: 'dry-run-required' })
+    assert.equal(f.writes, 0)
+    assert.equal(f.remote.size, 0)
 })
 
 test('pause during scan stops old operations and discards the baseline and authorization', async () => {
@@ -358,7 +412,7 @@ test('reconnect during source revalidation prevents starting publication', async
     await f.engine.dryRun()
     const approval = f.engine.approveAdditions(['a'])
     f.onRead(() => { void f.coordinator.invalidate() })
-    await assert.rejects(f.engine.execute(approval))
+    await assert.rejects(f.engine.execute(approval), { code: 'stale' })
     assert.equal(f.engine.state, 'stale')
     assert.equal(f.writes, 0)
 })
@@ -399,6 +453,19 @@ test('remote-to-local additions use createExclusive and close the local handle',
     assert.equal(f.closes, 1)
 })
 
+test('remote-to-local additions are unsupported when the local provider cannot safely create files', async () => {
+    const f = fixture('remote-to-local')
+    f.files.capabilities = async () => ({ supported: true, exclusiveCreate: false })
+    f.put(f.remote, 'a', 'new')
+    const result = await f.engine.dryRun()
+    assert.deepEqual(result.changes, [{
+        relative: 'a', kind: 'unsupported', source: 'remote', reason: 'local-capability-unsupported',
+    }])
+    assert.throws(() => f.engine.approveAdditions(['a']), { code: 'dry-run-required' })
+    assert.equal(f.writes, 0)
+    assert.equal(f.local.has('a'), false)
+})
+
 test('remote-to-local target races preserve existing content', async () => {
     const f = fixture('remote-to-local')
     f.put(f.remote, 'a', 'new')
@@ -421,6 +488,21 @@ test('interrupted local creation preserves a recovery file, closes, and prevents
     assert.equal(f.closes, 1)
     assert.equal(f.engine.state, 'partial')
     await assert.rejects(f.engine.dryRun(), { code: 'cleanup-required' })
+})
+
+test('local close failures retain the incomplete file recovery path', async () => {
+    const f = fixture('remote-to-local')
+    f.put(f.remote, 'a', 'new')
+    const createExclusive = f.files.createExclusive.bind(f.files)
+    f.files.createExclusive = async (...args) => {
+        const handle = await createExclusive(...args)
+        return { ...handle, close: async () => { await handle.close(); throw problem('close-failed') } }
+    }
+    await f.engine.dryRun()
+    const approval = f.engine.approveAdditions(['a'])
+    await assert.rejects(f.engine.execute(approval), error =>
+        error instanceof SyncError && error.code === 'incomplete-new-file' && error.recoveryPath === 'a')
+    assert.deepEqual(f.engine.lastProblem, { code: 'incomplete-new-file', recoveryPath: 'a' })
 })
 
 test('bounded task deadlines abort scans rather than granting permission from late results', async () => {
