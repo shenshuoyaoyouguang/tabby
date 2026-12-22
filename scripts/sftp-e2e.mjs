@@ -101,6 +101,11 @@ await runInterruptible(async signal => {
                     (await window.locator('body').innerText().catch(() => '<unavailable>')).slice(0, 4000))
                 console.error('SSH tab count and content:', await sshTab.count(),
                     (await sshTab.allInnerTexts().catch(() => [])).join('\n').slice(0, 2000))
+                console.error('SSH toolbar state:', {
+                    activeHeaderClass: await sshTabHeader.getAttribute('class').catch(() => null),
+                    toolbarCount: await sshTab.locator('terminal-toolbar').count(),
+                    buttonLabels: await sshTab.locator('button').allTextContents().catch(() => []),
+                })
                 await window.screenshot({ path: join(directory, 'sftp-e2e-failure.png') }).catch(() => undefined)
                 throw error
             }
