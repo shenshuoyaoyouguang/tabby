@@ -89,7 +89,7 @@ await runInterruptible(async signal => {
             await profileRow.dblclick()
             const sshTab = window.locator('ssh-tab')
             const sshTabHeader = window.locator('tab-header').filter({ hasText: profileName })
-            const sftpButton = window.getByRole('button', { name: 'SFTP', exact: true })
+            const sftpButton = sshTab.locator('terminal-toolbar button').filter({ hasText: 'SFTP' })
             try {
                 // Wait for the SSH session to finish connecting before selecting
                 // its tab, since inactive tabs keep their toolbar hidden.
