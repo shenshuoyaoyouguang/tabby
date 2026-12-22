@@ -50,7 +50,7 @@ await runInterruptible(async signal => {
         const root = env.TABBY_SFTP_FIXTURE_ROOT
         const keyData = Buffer.from(env.TABBY_SFTP_FIXTURE_HOST_KEY, 'base64')
         await writeFile(join(configDirectory, 'config.yaml'), JSON.stringify({
-            language: 'en-US', enableWelcomeTab: false, enableAnalytics: false,
+            language: 'en-US', enableWelcomeTab: false, showProfileTree: true, enableAnalytics: false,
             enableAutomaticUpdates: false, recoverTabs: false,
             accessibility: { animations: false },
             profiles: [{
@@ -79,12 +79,11 @@ await runInterruptible(async signal => {
             }, downloadPath)
             const window = await desktop.firstWindow({ timeout: 20_000 })
             window.setDefaultTimeout(10_000)
-            // In development Electron includes the app path in process.argv, while
-            // the packaged CLI does not. Deliver the same profile command through
-            // the registered second-instance path so this smoke covers both safely.
-            await desktop.evaluate(({ app }, name) => {
-                app.emit('second-instance', {}, [process.execPath, 'profile', name], process.cwd())
-            }, profileName)
+            // Open the saved test profile through the visible profile tree so the
+            // test does not depend on Electron's dev-versus-packaged CLI argv shape.
+            const profile = window.locator('profile-tree').getByText(profileName, { exact: true })
+            await profile.waitFor({ state: 'visible', timeout: 10_000 })
+            await profile.dblclick()
             const sftpButton = window.getByRole('button', { name: 'SFTP', exact: true })
             try {
                 await sftpButton.waitFor({ state: 'visible', timeout: 30_000 })
