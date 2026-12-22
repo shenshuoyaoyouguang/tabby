@@ -94,6 +94,9 @@ await runInterruptible(async signal => {
                 await profileRow.hover()
                 await profileRow.locator('.action').click()
             }
+            const sshTabHeader = window.locator('tab-header').filter({ hasText: profileName })
+            await sshTabHeader.waitFor({ state: 'visible', timeout: 30_000 })
+            await sshTabHeader.click()
             const sftpButton = window.getByRole('button', { name: 'SFTP', exact: true })
             try {
                 await sftpButton.waitFor({ state: 'visible', timeout: 30_000 })
