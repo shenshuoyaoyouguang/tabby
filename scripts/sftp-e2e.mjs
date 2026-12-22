@@ -88,12 +88,6 @@ await runInterruptible(async signal => {
             console.log('Configured SSH profile row count:', await profileRow.count())
             await profileRow.dblclick()
             const sshTab = window.locator('ssh-tab')
-            if (await sshTab.count() === 0) {
-                // The hover-only quick action is an equivalent visible launch
-                // path and helps distinguish row activation from SSH setup failures.
-                await profileRow.hover()
-                await profileRow.locator('.action').click()
-            }
             const sshTabHeader = window.locator('tab-header').filter({ hasText: profileName })
             await sshTabHeader.waitFor({ state: 'visible', timeout: 30_000 })
             await sshTabHeader.click()
