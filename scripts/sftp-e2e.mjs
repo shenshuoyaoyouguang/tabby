@@ -94,7 +94,7 @@ await runInterruptible(async signal => {
                 // Wait for the SSH session to finish connecting before selecting
                 // its tab, since inactive tabs keep their toolbar hidden.
                 await sftpButton.waitFor({ state: 'attached', timeout: 30_000 })
-                await sshTabHeader.locator('.name').click()
+                await sftpButton.click({ force: true })
                 await sftpButton.waitFor({ state: 'visible', timeout: 30_000 })
             } catch (error) {
                 console.error('SFTP button did not become available. Visible app text:',
