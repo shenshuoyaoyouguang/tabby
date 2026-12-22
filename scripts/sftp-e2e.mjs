@@ -79,11 +79,10 @@ await runInterruptible(async signal => {
             }, downloadPath)
             const window = await desktop.firstWindow({ timeout: 20_000 })
             window.setDefaultTimeout(10_000)
-            // Launch the configured SSH profile through the same visible profile
-            // tree action a user can invoke in the desktop app.
+            // Launch the configured SSH profile through the profile tree's
+            // documented double-click interaction.
             const profileRow = window.locator('profile-tree .tree-item').filter({ hasText: profileName })
-            await profileRow.hover()
-            await profileRow.locator('.action').click()
+            await profileRow.dblclick()
             const sftpButton = window.getByRole('button', { name: 'SFTP', exact: true })
             try {
                 await sftpButton.waitFor({ state: 'visible', timeout: 30_000 })
