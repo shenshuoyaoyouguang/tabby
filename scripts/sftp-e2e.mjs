@@ -81,9 +81,10 @@ await runInterruptible(async signal => {
             window.setDefaultTimeout(10_000)
             // Open the saved test profile through the visible profile tree so the
             // test does not depend on Electron's dev-versus-packaged CLI argv shape.
-            const profile = window.locator('profile-tree').getByText(profileName, { exact: true })
-            await profile.waitFor({ state: 'visible', timeout: 10_000 })
-            await profile.dblclick()
+            const profileAction = window.locator('profile-tree .tree-item')
+                .filter({ hasText: profileName }).locator('.action')
+            await profileAction.waitFor({ state: 'visible', timeout: 10_000 })
+            await profileAction.click()
             const sftpButton = window.getByRole('button', { name: 'SFTP', exact: true })
             try {
                 await sftpButton.waitFor({ state: 'visible', timeout: 30_000 })
